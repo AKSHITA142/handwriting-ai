@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from server import limits
+from server import alerts, limits
 from server.auth import AuthError, user_from_header
 from server.jobs import JobStore, LimitError
 from server.worker import current_profile_dir, extraction_result, open_image, user_dir
@@ -57,7 +57,12 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         except AuthError as e:
             raise HTTPException(401, str(e))
 
+    def gpu_available() -> bool:
+        alerts.check(store)                  # emails the owner at 50% / 80% / 100% of the budget
+        return store.spend_this_month() < limits.MONTHLY_GPU_BUDGET_USD
+
     def gpu_job(uid: str, kind: str, spawn_kw: dict, usage_kind: str | None = None) -> dict:
+        alerts.check(store)
         if store.active(uid):
             raise HTTPException(409, "You already have a job running. Please wait for it to finish.")
         try:
@@ -111,7 +116,7 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
     def warmup(uid: str = Depends(current_user)):
         """Called when the user opens the write page, so the GPU is ready by the time they press
         Generate (a cold start takes 1-2 minutes). Costs nothing if a GPU is already up."""
-        if store.spend_this_month() >= limits.MONTHLY_GPU_BUDGET_USD:
+        if not gpu_available():
             return {"ok": False}
         try:
             backend.spawn("warm", "", uid=uid)
@@ -126,7 +131,7 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         summary = json.loads((pdir / "summary.json").read_text()) if pdir and (pdir / "summary.json").exists() else None
         active = store.active(uid)
         return {"user": uid, "profile": summary, "active_job": store.public(active) if active else None,
-                "gpu_available": store.spend_this_month() < limits.MONTHLY_GPU_BUDGET_USD,
+                "gpu_available": gpu_available(),
                 "limits": {"max_text_chars": limits.MAX_TEXT_CHARS, "templates": list(limits.TEMPLATES),
                            "profile_pages": [limits.PROFILE_MIN_PAGES, limits.PROFILE_MAX_PAGES]}}
 

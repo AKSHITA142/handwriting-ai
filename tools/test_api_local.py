@@ -172,11 +172,35 @@ check("warmup", c.post("/warmup", headers=H).status_code == 200)
 spent = store.spend_this_month()
 check("GPU time is being charged", spent > 0, f"${spent:.4f} so far (fake jobs: mostly the 2-min idle charge)")
 check("/me says GPU available", c.get("/me", headers=H2).json()["gpu_available"] is True)
-from server import limits
+from server import alerts, limits
+sent = []
+alerts.send_resend = lambda subject, body: sent.append(subject)      # no real emails in tests
 key = [k for k in store.s if k.startswith("spend:") and k.endswith(":writer")][0]
-saved = store.s[key]; store.s[key] = limits.MONTHLY_GPU_BUDGET_USD
+saved = store.s[key]
+for k in [k for k in store.s if k.startswith("alert:")]:
+    del store.s[k]
+store.s[key] = limits.MONTHLY_GPU_BUDGET_USD * 0.55
+c.get("/me", headers=H); c.get("/me", headers=H)
+check("owner emailed once at 50%", len(sent) == 1 and "50%" in sent[0], sent)
+store.s[key] = limits.MONTHLY_GPU_BUDGET_USD * 0.85
+c.get("/me", headers=H)
+check("owner emailed at 80%", len(sent) == 2 and "80%" in sent[1], sent)
+store.s[key] = limits.MONTHLY_GPU_BUDGET_USD
 r = c.post("/generate", headers=H, json={"text": text})
-check("over monthly budget -> 503 with message", r.status_code == 503 and "next month" in r.json()["detail"], r.json())
+check("owner emailed when cap reached", len(sent) == 3 and "reached" in sent[2], sent)
+check("over monthly budget -> 503, neutral message",
+      r.status_code == 503 and "busy" in r.json()["detail"] and "$" not in r.json()["detail"]
+      and "free" not in r.json()["detail"].lower(), r.json())
+c.get("/me", headers=H)
+check("no repeat emails", len(sent) == 3, sent)
+def _boom(subject, body): raise RuntimeError("resend down")
+for k in [k for k in store.s if k.startswith("alert:")]:
+    del store.s[k]
+alerts.send_resend = _boom
+check("email failure never breaks the API", c.get("/me", headers=H).status_code == 200)
+alerts.send_resend = lambda subject, body: sent.append(subject)
+c.get("/me", headers=H)
+check("failed email is retried later", len(sent) == 4 and "reached" in sent[3], sent)
 check("over budget: profile upload refused too", c.post("/me/profile", headers=H2, files=make_pages(2)).status_code == 503)
 check("over budget: /me says GPU unavailable", c.get("/me", headers=H2).json()["gpu_available"] is False)
 check("over budget: warmup does not start a GPU", c.post("/warmup", headers=H).json()["ok"] is False)

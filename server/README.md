@@ -13,17 +13,20 @@ Next.js app ──HTTPS──> api (CPU, FastAPI) ──spawn──> Writer (T4:
 | `worker.py` | what each job does (shared by Modal and the local test) |
 | `jobs.py` | job status, one running job per user, daily limits |
 | `auth.py` | Supabase token check (+ DEV_KEY for testing) |
+| `alerts.py` | Emails the owner at 50% / 80% / 100% of `GPU_BUDGET_USD` (via Resend). Users only see "busy, try later" |
 | `limits.py` | all limits in one place |
 
 ## Deploy
 
 ```bash
-modal secret create handwriting-secrets DEV_KEY=<random string>
+modal secret create --force handwriting-secrets DEV_KEY=<random string> GPU_BUDGET_USD=20 \
+    RESEND_API_KEY=<resend key> ALERT_EMAIL=<your email>
 modal deploy server/modal_app.py
 python tools/day5_smoke.py --url <api url> --key <DEV_KEY> --pages p1.jpg p2.jpg p3.jpg
 ```
 
 Day 6 adds `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `ALLOWED_ORIGINS` (the Vercel URL) to the secret.
+`--force` replaces the whole secret, so always pass every value again.
 **Remove `DEV_KEY` before real users arrive.**
 
 ## Local test (no GPU, no Modal)

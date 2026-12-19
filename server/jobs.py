@@ -103,8 +103,8 @@ class JobStore:
 
     def check_budget(self) -> None:
         if self.spend_this_month() >= limits.MONTHLY_GPU_BUDGET_USD:
-            raise LimitError("This month's free GPU time is used up, so new documents can't be written right "
-                             "now. Please try again next month.")
+            # Users never see anything about money; the owner gets an email instead (server/alerts.py).
+            raise LimitError("The service is busy right now. Please try again later.")
 
     def public(self, job: dict) -> dict:
         """What the app is allowed to see."""
