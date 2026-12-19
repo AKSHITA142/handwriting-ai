@@ -27,7 +27,7 @@ secrets = [modal.Secret.from_name("handwriting-secrets")]
 # Cost control: one container of each GPU worker. Extra jobs wait in Modal's queue (the app shows
 # "Waiting for a free GPU"). Raise when there are more users and credit.
 MAX_WRITERS, MAX_READERS = 1, 1
-GPU_IDLE_SECONDS = 120            # keep a GPU warm this long after the last job, then shut down
+from server.limits import GPU_IDLE_SECONDS   # keep a GPU warm this long after the last job (also used by the budget)
 
 writer_image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -72,6 +72,8 @@ def _store():
 class Writer:
     @modal.enter()
     def load(self):
+        import time
+        t0 = time.time()
         import torch
         from transformers import AutoModel, TrOCRProcessor, VisionEncoderDecoderModel
         from ml.generate.eruku_fast import FastEruku
@@ -82,6 +84,7 @@ class Writer:
         eruku = AutoModel.from_pretrained("blowing-up-groundhogs/eruku", trust_remote_code=True).to("cuda").eval()
         self.fe = FastEruku(eruku, fp16=False)            # Day 3: fp16 is slower on T4
         models_vol.commit()                               # keep downloaded weights for the next cold start
+        _store().add_gpu_seconds("writer", time.time() - t0, idle=False)   # cold start counts too
 
     def read_line(self, img):
         with self.torch.inference_mode():
@@ -91,6 +94,7 @@ class Writer:
 
     @modal.method()
     def warm(self) -> bool:
+        _store().add_gpu_seconds("writer", 0)            # the idle time a warm-up keeps the GPU on
         return True
 
     @modal.method()
@@ -113,9 +117,12 @@ class Writer:
 class Reader:
     @modal.enter()
     def load(self):
+        import time
+        t0 = time.time()
         from ml.content.ocr_vl import load_pipeline
         self.pipe = load_pipeline()
         models_vol.commit()
+        _store().add_gpu_seconds("reader", time.time() - t0, idle=False)   # cold start counts too
 
     @modal.method()
     def ocr(self, job_id: str, path: str) -> None:
@@ -159,7 +166,7 @@ class ModalBackend:
             return "failed", str(e)
 
 
-@app.function(image=api_image, volumes={DATA: data_vol}, secrets=secrets, timeout=120, scaledown_window=300)
+@app.function(image=api_image, volumes={DATA: data_vol}, secrets=secrets, timeout=120, scaledown_window=60)
 @modal.concurrent(max_inputs=40)
 @modal.asgi_app(label="handwriting-api")
 def api():

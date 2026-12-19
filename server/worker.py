@@ -49,13 +49,16 @@ def _friendly(e: Exception) -> str:
     return "Something went wrong on our side. Please try again." if not isinstance(e, ValueError) else msg
 
 
-def _run(store: JobStore, job_id: str, body: Callable[[], tuple[dict, str]]) -> None:
+def _run(store: JobStore, job_id: str, body: Callable[[], tuple[dict, str]], worker: str) -> None:
+    t0 = time.time()
     try:
         result, message = body()
         store.finish(job_id, result, message)
     except Exception as e:                                   # always leave the job in a final state
         traceback.print_exc()
         store.fail(job_id, _friendly(e))
+    finally:
+        store.add_gpu_seconds(worker, time.time() - t0)      # counts toward the monthly budget
 
 
 # ---------------------------------------------------------------------------------------------
@@ -91,7 +94,7 @@ def profile_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], d
         (user_dir(data, uid) / "current.json").write_text(json.dumps({"profile_dir": str(out), "job": job_id}))
         return result, "Your handwriting profile is ready"
 
-    _run(store, job_id, body)
+    _run(store, job_id, body, "writer")
 
 
 def generate_job(store: JobStore, job_id: str, uid: str, text: str, template: str, data: Path,
@@ -117,7 +120,7 @@ def generate_job(store: JobStore, job_id: str, uid: str, text: str, template: st
                   "mean_cer": r["mean_cer"], "pdf_url": f"/jobs/{job_id}/pdf"}
         return result, "Your handwritten PDF is ready"
 
-    _run(store, job_id, body)
+    _run(store, job_id, body, "writer")
 
 
 def ocr_job(store: JobStore, job_id: str, path: str, pipeline) -> None:
@@ -129,7 +132,7 @@ def ocr_job(store: JobStore, job_id: str, path: str, pipeline) -> None:
         ex = extract(path=path, ocr_pipeline=pipeline)
         return extraction_result(ex, blocks_to_text), "Text extracted"
 
-    _run(store, job_id, body)
+    _run(store, job_id, body, "reader")
 
 
 def extraction_result(ex, blocks_to_text) -> dict:

@@ -168,6 +168,22 @@ check("other user cannot get pdf", c.get(f"/jobs/{jid}/pdf", headers=H2).status_
 check("bad job id -> 404", c.get("/jobs/../../etc", headers=H).status_code == 404)
 check("warmup", c.post("/warmup", headers=H).status_code == 200)
 
+# monthly GPU budget: every finished job was charged
+spent = store.spend_this_month()
+check("GPU time is being charged", spent > 0, f"${spent:.4f} so far (fake jobs: mostly the 2-min idle charge)")
+check("/me says GPU available", c.get("/me", headers=H2).json()["gpu_available"] is True)
+from server import limits
+key = [k for k in store.s if k.startswith("spend:") and k.endswith(":writer")][0]
+saved = store.s[key]; store.s[key] = limits.MONTHLY_GPU_BUDGET_USD
+r = c.post("/generate", headers=H, json={"text": text})
+check("over monthly budget -> 503 with message", r.status_code == 503 and "next month" in r.json()["detail"], r.json())
+check("over budget: profile upload refused too", c.post("/me/profile", headers=H2, files=make_pages(2)).status_code == 503)
+check("over budget: /me says GPU unavailable", c.get("/me", headers=H2).json()["gpu_available"] is False)
+check("over budget: warmup does not start a GPU", c.post("/warmup", headers=H).json()["ok"] is False)
+check("over budget: pasted text still works (no GPU)",
+      c.post("/extract", headers=H, data={"text": "still free"}).json().get("status") == "done")
+store.s[key] = saved
+
 # daily limit
 store.s[[k for k in store.s if k.startswith("usage:dev-alice:") and k.endswith(":generate")][0]] = 15
 check("daily limit -> 429", c.post("/generate", headers=H, json={"text": text}).status_code == 429)

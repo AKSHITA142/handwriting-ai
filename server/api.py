@@ -61,6 +61,10 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         if store.active(uid):
             raise HTTPException(409, "You already have a job running. Please wait for it to finish.")
         try:
+            store.check_budget()
+        except LimitError as e:
+            raise HTTPException(503, str(e))
+        try:
             store.take(uid, usage_kind or kind)
         except LimitError as e:
             raise HTTPException(429, str(e))
@@ -107,6 +111,8 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
     def warmup(uid: str = Depends(current_user)):
         """Called when the user opens the write page, so the GPU is ready by the time they press
         Generate (a cold start takes 1-2 minutes). Costs nothing if a GPU is already up."""
+        if store.spend_this_month() >= limits.MONTHLY_GPU_BUDGET_USD:
+            return {"ok": False}
         try:
             backend.spawn("warm", "", uid=uid)
         except Exception:
@@ -120,6 +126,7 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         summary = json.loads((pdir / "summary.json").read_text()) if pdir and (pdir / "summary.json").exists() else None
         active = store.active(uid)
         return {"user": uid, "profile": summary, "active_job": store.public(active) if active else None,
+                "gpu_available": store.spend_this_month() < limits.MONTHLY_GPU_BUDGET_USD,
                 "limits": {"max_text_chars": limits.MAX_TEXT_CHARS, "templates": list(limits.TEMPLATES),
                            "profile_pages": [limits.PROFILE_MIN_PAGES, limits.PROFILE_MAX_PAGES]}}
 

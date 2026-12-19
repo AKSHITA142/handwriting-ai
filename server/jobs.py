@@ -83,6 +83,29 @@ class JobStore:
             raise LimitError(f"Daily limit reached ({cap} {kind} requests per day). Please try again tomorrow.")
         self.s[key] = used + n
 
+    # ---- site-wide monthly GPU budget -------------------------------------------------------
+    # One key per worker kind ("writer", "reader"): each kind runs at most one container
+    # (modal_app.MAX_WRITERS/MAX_READERS), so there is only ever one writer per key.
+    @staticmethod
+    def _month() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m")
+
+    def add_gpu_seconds(self, worker: str, seconds: float, idle: bool = True) -> float:
+        """Record GPU time as dollars (rounded up: includes the idle time after the job)."""
+        secs = seconds + (limits.GPU_IDLE_SECONDS if idle else 0)
+        usd = secs * limits.GPU_COST_PER_SECOND
+        key = f"spend:{self._month()}:{worker}"
+        self.s[key] = round((self.s.get(key) or 0.0) + usd, 6)
+        return usd
+
+    def spend_this_month(self) -> float:
+        return sum(self.s.get(f"spend:{self._month()}:{w}") or 0.0 for w in ("writer", "reader"))
+
+    def check_budget(self) -> None:
+        if self.spend_this_month() >= limits.MONTHLY_GPU_BUDGET_USD:
+            raise LimitError("This month's free GPU time is used up, so new documents can't be written right "
+                             "now. Please try again next month.")
+
     def public(self, job: dict) -> dict:
         """What the app is allowed to see."""
         return {k: job.get(k) for k in ("id", "kind", "status", "progress", "message", "result", "error",

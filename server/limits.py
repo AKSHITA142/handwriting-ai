@@ -20,3 +20,12 @@ DAILY = {"profile": 3, "generate": 15, "ocr": 30}
 
 # a job that has been "running" longer than this is treated as dead
 JOB_STALE_SECONDS = 45 * 60
+
+# ---- site-wide monthly GPU budget (keeps the app inside Modal's free credit) ----------------
+# Modal free credit: $1/month without a card, $30/month with one. Set GPU_BUDGET_USD in the Modal
+# secret to change it without code changes. Leave a margin for the API container and storage.
+import os as _os
+MONTHLY_GPU_BUDGET_USD = float(_os.environ.get("GPU_BUDGET_USD", "0.80"))
+# T4 is $0.000150/s; GPU containers also bill CPU + memory (~10 GiB). Rounded UP on purpose.
+GPU_COST_PER_SECOND = 0.00019
+GPU_IDLE_SECONDS = 120          # a GPU stays up this long after a job; charged to every job (worst case)
