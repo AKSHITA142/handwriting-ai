@@ -1,0 +1,22 @@
+"""Limits that keep a free app inside Modal's free monthly credit and stop one user hogging the GPU.
+Change them here only."""
+
+# style profile
+PROFILE_MIN_PAGES = 2
+PROFILE_MAX_PAGES = 8
+PROFILE_MIN_GOOD_LINES = 8            # fewer clear lines than this -> ask for better photos
+PROFILE_MIN_REFERENCES = 3            # line_writer rotates 3 references per page
+
+# uploads
+MAX_UPLOAD_MB = 15
+MAX_IMAGE_SIDE = 4000                 # bigger photos are scaled down before saving
+
+# generation
+MAX_TEXT_CHARS = 12000                # about 5 notebook pages of handwriting
+TEMPLATES = ("ruled", "ruled_wide", "plain")
+
+# per user per day (UTC)
+DAILY = {"profile": 3, "generate": 15, "ocr": 30}
+
+# a job that has been "running" longer than this is treated as dead
+JOB_STALE_SECONDS = 45 * 60

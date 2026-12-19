@@ -1,0 +1,167 @@
+"""Everything that runs on Modal. Deploy from the project root:
+
+    modal deploy server/modal_app.py
+
+Three containers, each with its own image:
+    api     CPU  FastAPI (auth, limits, jobs, pasted text and digital PDFs)      always cheap
+    Writer  T4   Eruku + TrOCR: build style profiles, write handwritten PDFs       PyTorch image
+    Reader  T4   PaddleOCR-VL: photos, screenshots, scanned PDFs                  Paddle image, no PyTorch
+They share a Volume (uploads, profiles, PDFs) and a Dict (job status). Model weights are cached in a
+second Volume so they download once, not on every cold start.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import modal
+
+APP_NAME = "handwriting"
+DATA, MODELS = "/data", "/models"
+
+app = modal.App(APP_NAME)
+data_vol = modal.Volume.from_name("handwriting-data", create_if_missing=True)
+models_vol = modal.Volume.from_name("handwriting-models", create_if_missing=True)
+jobs_dict = modal.Dict.from_name("handwriting-jobs", create_if_missing=True)
+secrets = [modal.Secret.from_name("handwriting-secrets")]
+
+# Cost control: one container of each GPU worker. Extra jobs wait in Modal's queue (the app shows
+# "Waiting for a free GPU"). Raise when there are more users and credit.
+MAX_WRITERS, MAX_READERS = 1, 1
+GPU_IDLE_SECONDS = 120            # keep a GPU warm this long after the last job, then shut down
+
+writer_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("libgl1", "libglib2.0-0")
+    .pip_install("torch", "transformers==4.46.3", "diffusers==0.31.0", "huggingface_hub==0.34.3",
+                 "einops>=0.7.0", "accelerate>=0.30", "sentencepiece", "opencv-python-headless", "numpy",
+                 "pillow", "pillow-heif", "matplotlib")
+    .env({"HF_HOME": f"{MODELS}/hf", "TOKENIZERS_PARALLELISM": "false"})
+    .add_local_python_source("ml", "server")
+)
+
+reader_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("libgl1", "libglib2.0-0", "libgomp1")
+    .pip_install("paddlepaddle-gpu==3.2.1", index_url="https://www.paddlepaddle.org.cn/packages/stable/cu126/",
+                 extra_index_url="https://pypi.org/simple")
+    .pip_install("paddleocr[doc-parser]>=3.6.0", "pdfplumber", "pypdfium2", "pypdf", "pillow-heif",
+                 "opencv-python-headless")
+    # PaddleX imports torch whenever it is installed, and a GPU torch clashes with Paddle's NCCL
+    # (Day 4). This image needs no torch at all.
+    .run_commands("pip uninstall -y torch torchvision torchaudio || true")
+    .env({"PADDLE_PDX_CACHE_HOME": f"{MODELS}/paddlex", "HF_HOME": f"{MODELS}/hf",
+          "PADDLE_PDX_MODEL_SOURCE": "huggingface"})
+    .add_local_python_source("ml", "server")
+)
+
+api_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("fastapi[standard]", "httpx", "python-multipart", "pillow", "pillow-heif", "numpy",
+                 "pdfplumber", "pypdfium2", "pypdf")
+    .add_local_python_source("ml", "server")
+)
+
+
+def _store():
+    from server.jobs import JobStore
+    return JobStore(jobs_dict)
+
+
+@app.cls(image=writer_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=30 * 60,
+         scaledown_window=GPU_IDLE_SECONDS, max_containers=MAX_WRITERS)
+class Writer:
+    @modal.enter()
+    def load(self):
+        import torch
+        from transformers import AutoModel, TrOCRProcessor, VisionEncoderDecoderModel
+        from ml.generate.eruku_fast import FastEruku
+
+        self.torch = torch
+        self.proc = TrOCRProcessor.from_pretrained("microsoft/trocr-large-handwritten")
+        self.trocr = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-large-handwritten").to("cuda").eval()
+        eruku = AutoModel.from_pretrained("blowing-up-groundhogs/eruku", trust_remote_code=True).to("cuda").eval()
+        self.fe = FastEruku(eruku, fp16=False)            # Day 3: fp16 is slower on T4
+        models_vol.commit()                               # keep downloaded weights for the next cold start
+
+    def read_line(self, img):
+        with self.torch.inference_mode():
+            pv = self.proc(images=img.convert("RGB"), return_tensors="pt").pixel_values.to("cuda")
+            ids = self.trocr.generate(pv, max_new_tokens=96)
+        return self.proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
+
+    @modal.method()
+    def warm(self) -> bool:
+        return True
+
+    @modal.method()
+    def build_profile(self, job_id: str, uid: str, page_paths: list[str]) -> None:
+        from server.worker import profile_job
+        data_vol.reload()
+        profile_job(_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
+        data_vol.commit()
+
+    @modal.method()
+    def write_pdf(self, job_id: str, uid: str, text: str, template: str) -> None:
+        from server.worker import generate_job
+        data_vol.reload()
+        generate_job(_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
+        data_vol.commit()
+
+
+@app.cls(image=reader_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=15 * 60,
+         scaledown_window=GPU_IDLE_SECONDS, max_containers=MAX_READERS)
+class Reader:
+    @modal.enter()
+    def load(self):
+        from ml.content.ocr_vl import load_pipeline
+        self.pipe = load_pipeline()
+        models_vol.commit()
+
+    @modal.method()
+    def ocr(self, job_id: str, path: str) -> None:
+        from server.worker import ocr_job
+        data_vol.reload()
+        ocr_job(_store(), job_id, path, self.pipe)
+
+
+class ModalBackend:
+    data = Path(DATA)
+
+    def before_read(self):
+        try:
+            data_vol.reload()
+        except Exception:                 # a file is open in another request of this container: fine
+            pass
+
+    def after_write(self):
+        data_vol.commit()
+
+    def spawn(self, kind: str, job_id: str, uid: str, **kw) -> str:
+        if kind == "profile":
+            call = Writer().build_profile.spawn(job_id, uid, kw["page_paths"])
+        elif kind == "generate":
+            call = Writer().write_pdf.spawn(job_id, uid, kw["text"], kw["template"])
+        elif kind == "ocr":
+            call = Reader().ocr.spawn(job_id, kw["path"])
+        elif kind == "warm":
+            call = Writer().warm.spawn()
+        else:
+            raise ValueError(kind)
+        return call.object_id
+
+    def call_state(self, call_id: str) -> tuple[str, str]:
+        try:
+            modal.FunctionCall.from_id(call_id).get(timeout=0)
+            return "finished", ""
+        except TimeoutError:
+            return "running", ""
+        except Exception as e:
+            return "failed", str(e)
+
+
+@app.function(image=api_image, volumes={DATA: data_vol}, secrets=secrets, timeout=120, scaledown_window=300)
+@modal.concurrent(max_inputs=40)
+@modal.asgi_app(label="handwriting-api")
+def api():
+    from server.api import create_app
+    return create_app(ModalBackend(), _store())

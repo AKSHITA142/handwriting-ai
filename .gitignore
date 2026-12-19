@@ -1,0 +1,24 @@
+# private / local
+CLAUDE.local.md
+.claude/
+.env
+.env.*
+*.pem
+.modal.toml
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# outputs and data (never commit handwriting photos or generated PDFs)
+day5_out/
+day4-content/
+outputs/
+*.zip
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

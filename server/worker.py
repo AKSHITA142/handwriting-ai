@@ -1,0 +1,139 @@
+"""What the GPU containers do for each job. No Modal code here, so it runs in local tests too.
+
+Storage layout (a Modal Volume mounted at DATA, shared by API and workers):
+    users/<uid>/uploads/<job>/page_N.jpg       handwriting pages as uploaded
+    users/<uid>/profiles/<job>/                 profile.json + lines/*.png + sample.png
+    users/<uid>/current.json                    {"profile_dir": ...}  -> the profile in use
+    users/<uid>/outputs/<job>.pdf               generated PDFs
+    users/<uid>/content/<job>/<file>            files sent for OCR
+"""
+from __future__ import annotations
+
+import json
+import time
+import traceback
+from pathlib import Path
+from typing import Callable
+
+from PIL import Image, ImageOps
+
+from server import limits
+from server.jobs import JobStore
+
+SAMPLE_TEXT = "The quick brown fox jumps over the lazy dog"
+
+
+def user_dir(data: Path, uid: str) -> Path:
+    return Path(data) / "users" / uid
+
+
+def current_profile_dir(data: Path, uid: str) -> Path | None:
+    f = user_dir(data, uid) / "current.json"
+    if not f.exists():
+        return None
+    d = Path(json.loads(f.read_text())["profile_dir"])
+    return d if (d / "profile.json").exists() else None
+
+
+def open_image(path: str | Path) -> Image.Image:
+    if str(path).lower().endswith(".heic"):
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+
+
+def _friendly(e: Exception) -> str:
+    msg = str(e)
+    if "CUDA out of memory" in msg:
+        return "The server ran out of GPU memory. Please try a shorter text."
+    return "Something went wrong on our side. Please try again." if not isinstance(e, ValueError) else msg
+
+
+def _run(store: JobStore, job_id: str, body: Callable[[], tuple[dict, str]]) -> None:
+    try:
+        result, message = body()
+        store.finish(job_id, result, message)
+    except Exception as e:                                   # always leave the job in a final state
+        traceback.print_exc()
+        store.fail(job_id, _friendly(e))
+
+
+# ---------------------------------------------------------------------------------------------
+def profile_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], data: Path,
+                read_fn, fe) -> None:
+    """Pages -> style profile + one sample line, then make it the user's current profile."""
+    from ml.style.profile import build_profile
+
+    def body():
+        store.progress(job_id, 0.05, "Finding the lines on your pages")
+        pages = [(f"page{k + 1}", open_image(p)) for k, p in enumerate(page_paths)]
+        out = user_dir(data, uid) / "profiles" / job_id
+        profile, lines = build_profile(uid, pages, out, read_fn=read_fn)
+        good = sum(l.verdict == "good" for l in lines)
+        if good < limits.PROFILE_MIN_GOOD_LINES or len(profile.reference_lines) < limits.PROFILE_MIN_REFERENCES:
+            raise ValueError(f"We could read only {good} clear lines. Upload {limits.PROFILE_MIN_PAGES}-5 full "
+                             "pages, photographed straight from above in good light, with the whole page in view.")
+        store.progress(job_id, 0.8, "Writing a sample line in your handwriting")
+        ref = profile.reference_lines[0]
+        raw = fe.generate(fe.style_latents(Image.open(ref.image_path)), [SAMPLE_TEXT])[0]
+        raw.image.save(out / "sample.png")
+        missing = "".join(ch for ch in profile.missing_chars if ch.islower() or ch.isdigit())
+        result = {
+            "lines_found": len(lines), "good_lines": good, "references": len(profile.reference_lines),
+            "missing_chars": missing,
+            "metrics": {"slant_deg": round(profile.slant_deg, 1), "x_height_px": round(profile.x_height_px, 1),
+                        "char_width_px": round(profile.avg_char_width_px, 1)},
+            "warnings": ([f"These never appeared in your pages, so they may look less like yours: {' '.join(missing)}"]
+                         if missing else []),
+            "sample_url": "/me/profile/sample.png",
+        }
+        (out / "summary.json").write_text(json.dumps(result))
+        (user_dir(data, uid) / "current.json").write_text(json.dumps({"profile_dir": str(out), "job": job_id}))
+        return result, "Your handwriting profile is ready"
+
+    _run(store, job_id, body)
+
+
+def generate_job(store: JobStore, job_id: str, uid: str, text: str, template: str, data: Path,
+                 read_fn, fe) -> None:
+    from ml.pipeline import text_to_pdf
+    from ml.style.profile import load_profile
+
+    def body():
+        pdir = current_profile_dir(data, uid)
+        if pdir is None:
+            raise ValueError("Please upload your handwriting pages first.")
+        profile = load_profile(pdir / "profile.json")
+        out = user_dir(data, uid) / "outputs" / f"{job_id}.pdf"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        store.progress(job_id, 0.02, "Planning the pages")
+
+        def progress(done, total):
+            store.progress(job_id, 0.05 + 0.85 * done / max(total, 1), f"Writing line {min(done, total)} of {total}")
+
+        r = text_to_pdf(text, profile, fe, str(out), template=template, read_fn=read_fn, progress=progress,
+                        log=lambda m: print(f"[{job_id}] {m}"))
+        result = {"pages": r["pages"], "lines": r["lines"], "seconds": r["seconds_total"],
+                  "mean_cer": r["mean_cer"], "pdf_url": f"/jobs/{job_id}/pdf"}
+        return result, "Your handwritten PDF is ready"
+
+    _run(store, job_id, body)
+
+
+def ocr_job(store: JobStore, job_id: str, path: str, pipeline) -> None:
+    from ml.content.blocks import blocks_to_text
+    from ml.content.extract import extract
+
+    def body():
+        store.progress(job_id, 0.1, "Reading your file")
+        ex = extract(path=path, ocr_pipeline=pipeline)
+        return extraction_result(ex, blocks_to_text), "Text extracted"
+
+    _run(store, job_id, body)
+
+
+def extraction_result(ex, blocks_to_text) -> dict:
+    """Same shape for instant (text / digital PDF) and OCR extraction. `text` goes into the app's
+    editable preview box; whatever the user confirms is sent to /generate."""
+    return {"text": blocks_to_text(ex.writable), "source": ex.source, "pages": ex.pages,
+            "skipped": ex.skipped, "notes": ex.notes, "seconds": round(ex.seconds, 1)}

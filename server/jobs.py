@@ -1,0 +1,89 @@
+"""Job records + daily usage, kept in any dict-like store.
+
+On Modal the store is a modal.Dict shared by the API and the GPU workers; in tests it is a plain dict.
+A job: {id, user, kind, status: queued|running|done|failed, progress 0..1, message, result, error,
+        call_id, created, updated}
+"""
+from __future__ import annotations
+
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, MutableMapping
+
+from server import limits
+
+
+class LimitError(Exception):
+    """Shown to the user as-is (HTTP 429/409)."""
+
+
+class JobStore:
+    def __init__(self, store: MutableMapping[str, Any]):
+        self.s = store
+
+    # ---- jobs -------------------------------------------------------------------------------
+    def create(self, user: str, kind: str, **extra) -> dict:
+        now = time.time()
+        job = {"id": uuid.uuid4().hex[:16], "user": user, "kind": kind, "status": "queued", "progress": 0.0,
+               "message": "Waiting for a free GPU", "result": None, "error": None, "call_id": None,
+               "created": now, "updated": now, **extra}
+        self.s[f"job:{job['id']}"] = job
+        return job
+
+    def get(self, job_id: str) -> dict | None:
+        return self.s.get(f"job:{job_id}")
+
+    def update(self, job_id: str, **fields) -> dict:
+        job = dict(self.get(job_id) or {})
+        job.update(fields, updated=time.time())
+        self.s[f"job:{job_id}"] = job
+        return job
+
+    def progress(self, job_id: str, frac: float, message: str | None = None) -> None:
+        f = {"status": "running", "progress": round(max(0.0, min(1.0, frac)), 3)}
+        if message:
+            f["message"] = message
+        self.update(job_id, **f)
+
+    def finish(self, job_id: str, result: dict, message: str = "Done") -> None:
+        self.update(job_id, status="done", progress=1.0, result=result, message=message)
+        self._clear_active(job_id)
+
+    def fail(self, job_id: str, error: str) -> None:
+        self.update(job_id, status="failed", error=error, message=error)
+        self._clear_active(job_id)
+
+    # ---- one active GPU job per user --------------------------------------------------------
+    def active(self, user: str) -> dict | None:
+        jid = self.s.get(f"active:{user}")
+        job = self.get(jid) if jid else None
+        if not job or job["status"] in ("done", "failed"):
+            return None
+        if time.time() - job["updated"] > limits.JOB_STALE_SECONDS:
+            self.fail(job["id"], "This job stopped responding. Please try again.")
+            return None
+        return job
+
+    def set_active(self, user: str, job_id: str) -> None:
+        self.s[f"active:{user}"] = job_id
+
+    def _clear_active(self, job_id: str) -> None:
+        job = self.get(job_id)
+        if job and self.s.get(f"active:{job['user']}") == job_id:
+            self.s[f"active:{job['user']}"] = None
+
+    # ---- daily usage ------------------------------------------------------------------------
+    def take(self, user: str, kind: str, n: int = 1) -> None:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        key = f"usage:{user}:{day}:{kind}"
+        used = self.s.get(key) or 0
+        cap = limits.DAILY[kind]
+        if used + n > cap:
+            raise LimitError(f"Daily limit reached ({cap} {kind} requests per day). Please try again tomorrow.")
+        self.s[key] = used + n
+
+    def public(self, job: dict) -> dict:
+        """What the app is allowed to see."""
+        return {k: job.get(k) for k in ("id", "kind", "status", "progress", "message", "result", "error",
+                                         "created", "updated")}
