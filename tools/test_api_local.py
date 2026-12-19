@@ -59,7 +59,7 @@ class FakeOCR:
 class FakeBackend:
     """Runs jobs in a thread, like a GPU container would."""
     def __init__(self, data, store):
-        self.data, self.store, self.calls = Path(data), store, {}
+        self.data, self.store, self.calls, self.cancelled = Path(data), store, {}, []
 
     def before_read(self): pass
     def after_write(self): pass
@@ -76,6 +76,9 @@ class FakeBackend:
         t = threading.Thread(target=target); t.start()
         self.calls[job_id or "warm"] = t
         return f"fc-{job_id}"
+
+    def cancel(self, call_id):
+        self.cancelled.append(call_id)
 
     def call_state(self, call_id):
         t = self.calls.get(call_id[3:])
@@ -207,6 +210,15 @@ check("over budget: warmup does not start a GPU", c.post("/warmup", headers=H).j
 check("over budget: pasted text still works (no GPU)",
       c.post("/extract", headers=H, data={"text": "still free"}).json().get("status") == "done")
 store.s[key] = saved
+
+# a job whose GPU worker never starts (e.g. crash loop at startup) is given up on and its call cancelled
+stuck = store.create("dev-alice", "generate", call_id="fc-stuck000000000")
+store.set_active("dev-alice", stuck["id"])
+store.s[f"job:{stuck['id']}"] = {**store.get(stuck["id"]), "updated": time.time() - limits.JOB_STALE_SECONDS - 1}
+r = c.get(f"/jobs/{stuck['id']}", headers=H).json()
+check("stuck job fails and its GPU call is cancelled",
+      r["status"] == "failed" and "fc-stuck000000000" in backend.cancelled, (r["status"], backend.cancelled))
+check("user can start again after a stuck job", store.active("dev-alice") is None)
 
 # daily limit
 store.s[[k for k in store.s if k.startswith("usage:dev-alice:") and k.endswith(":generate")][0]] = 15

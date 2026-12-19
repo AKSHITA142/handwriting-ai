@@ -21,6 +21,7 @@ class LimitError(Exception):
 class JobStore:
     def __init__(self, store: MutableMapping[str, Any]):
         self.s = store
+        self.on_stale = None          # set by the API: cancels the GPU call of a job we give up on
 
     # ---- jobs -------------------------------------------------------------------------------
     def create(self, user: str, kind: str, **extra) -> dict:
@@ -60,10 +61,20 @@ class JobStore:
         job = self.get(jid) if jid else None
         if not job or job["status"] in ("done", "failed"):
             return None
-        if time.time() - job["updated"] > limits.JOB_STALE_SECONDS:
-            self.fail(job["id"], "This job stopped responding. Please try again.")
+        if self.give_up_if_stale(job):
             return None
         return job
+
+    def give_up_if_stale(self, job: dict) -> bool:
+        if time.time() - job["updated"] <= limits.JOB_STALE_SECONDS:
+            return False
+        try:
+            if self.on_stale:
+                self.on_stale(job)
+        except Exception:
+            pass
+        self.fail(job["id"], "This job stopped responding. Please try again.")
+        return True
 
     def set_active(self, user: str, job_id: str) -> None:
         self.s[f"active:{user}"] = job_id

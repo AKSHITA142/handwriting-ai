@@ -32,7 +32,7 @@ from server.limits import GPU_IDLE_SECONDS   # keep a GPU warm this long after t
 writer_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("libgl1", "libglib2.0-0")
-    .pip_install("torch", "transformers==4.46.3", "diffusers==0.31.0", "huggingface_hub==0.34.3",
+    .pip_install("torch", "torchvision", "transformers==4.46.3", "diffusers==0.31.0", "huggingface_hub==0.34.3",
                  "einops>=0.7.0", "accelerate>=0.30", "sentencepiece", "opencv-python-headless", "numpy",
                  "pillow", "pillow-heif", "matplotlib")
     .env({"HF_HOME": f"{MODELS}/hf", "TOKENIZERS_PARALLELISM": "false"})
@@ -74,6 +74,12 @@ class Writer:
     def load(self):
         import time
         t0 = time.time()
+        try:
+            self._load()
+        finally:                                          # a crash loop at startup still counts toward the budget
+            _store().add_gpu_seconds("writer", time.time() - t0, idle=False)   # cold start counts too
+
+    def _load(self):
         import torch
         from transformers import AutoModel, TrOCRProcessor, VisionEncoderDecoderModel
         from ml.generate.eruku_fast import FastEruku
@@ -84,7 +90,6 @@ class Writer:
         eruku = AutoModel.from_pretrained("blowing-up-groundhogs/eruku", trust_remote_code=True).to("cuda").eval()
         self.fe = FastEruku(eruku, fp16=False)            # Day 3: fp16 is slower on T4
         models_vol.commit()                               # keep downloaded weights for the next cold start
-        _store().add_gpu_seconds("writer", time.time() - t0, idle=False)   # cold start counts too
 
     def read_line(self, img):
         with self.torch.inference_mode():
@@ -119,10 +124,12 @@ class Reader:
     def load(self):
         import time
         t0 = time.time()
-        from ml.content.ocr_vl import load_pipeline
-        self.pipe = load_pipeline()
-        models_vol.commit()
-        _store().add_gpu_seconds("reader", time.time() - t0, idle=False)   # cold start counts too
+        try:
+            from ml.content.ocr_vl import load_pipeline
+            self.pipe = load_pipeline()
+            models_vol.commit()
+        finally:                                          # a crash loop at startup still counts toward the budget
+            _store().add_gpu_seconds("reader", time.time() - t0, idle=False)   # cold start counts too
 
     @modal.method()
     def ocr(self, job_id: str, path: str) -> None:
@@ -155,6 +162,9 @@ class ModalBackend:
         else:
             raise ValueError(kind)
         return call.object_id
+
+    def cancel(self, call_id: str) -> None:
+        modal.FunctionCall.from_id(call_id).cancel()
 
     def call_state(self, call_id: str) -> tuple[str, str]:
         try:

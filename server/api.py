@@ -38,6 +38,7 @@ class Backend(Protocol):
     def after_write(self) -> None: ...           # publish our writes (Modal: volume.commit)
     def spawn(self, kind: str, job_id: str, **kw) -> str | None: ...    # start GPU work, return call id
     def call_state(self, call_id: str) -> tuple[str, str]: ...          # ("running"|"finished"|"failed", msg)
+    def cancel(self, call_id: str) -> None: ...                         # stop GPU work we gave up on
 
 
 class GenerateIn(BaseModel):
@@ -47,6 +48,7 @@ class GenerateIn(BaseModel):
 
 def create_app(backend: Backend, store: JobStore) -> FastAPI:
     app = FastAPI(title="Handwriting API", version="1.0")
+    store.on_stale = lambda job: job.get("call_id") and backend.cancel(job["call_id"])
     origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
                        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
@@ -224,6 +226,8 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         if not job or job["user"] != uid:
             raise HTTPException(404, "Job not found.")
         if job["status"] in ("queued", "running") and job.get("call_id"):
+            if store.give_up_if_stale(job):                        # e.g. the GPU worker keeps crashing at startup
+                return store.public(store.get(job_id))
             state, msg = backend.call_state(job["call_id"])
             if state == "failed":                                  # container crashed / timed out
                 store.fail(job_id, "The job stopped unexpectedly. Please try again.")
