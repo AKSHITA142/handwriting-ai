@@ -25,7 +25,7 @@ modal deploy server/modal_app.py
 python tools/day5_smoke.py --url <api url> --key <DEV_KEY> --pages p1.jpg p2.jpg p3.jpg
 ```
 
-Day 6 adds `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `ALLOWED_ORIGINS` (the Vercel URL) to the secret.
+Day 6 adds `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `ALLOWED_ORIGINS` (the Vercel URL, comma-separated with `http://localhost:3000`) to the secret. The website is in `web/` (see web/README.md).
 `--force` replaces the whole secret, so always pass every value again.
 **Remove `DEV_KEY` before real users arrive.**
 
