@@ -19,6 +19,6 @@ npm install && npm run dev                # http://localhost:3000
 |---|---|
 | `NEXT_PUBLIC_API_URL` | the Modal API URL |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase → Project Settings → API |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase publishable (anon) key. It is meant to be public |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key (or the older anon key as `NEXT_PUBLIC_SUPABASE_ANON_KEY`). It is meant to be public |
 
 Everything `NEXT_PUBLIC_` ends up in the browser, so never put a secret key here.
