@@ -19,14 +19,14 @@ Next.js app ──HTTPS──> api (CPU, FastAPI) ──spawn──> Writer (T4:
 ## Deploy
 
 ```bash
-modal secret create --force handwriting-secrets DEV_KEY=<random string> GPU_BUDGET_USD=20 \
-    RESEND_API_KEY=<resend key> ALERT_EMAIL=<your email>
+cp .env.example .env          # fill in your values; .env is in .gitignore and never pushed
+modal secret create --force handwriting-secrets --from-dotenv .env
 modal deploy server/modal_app.py
 python tools/day5_smoke.py --url <api url> --key <DEV_KEY> --pages p1.jpg p2.jpg p3.jpg
 ```
 
 Day 6 adds `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `ALLOWED_ORIGINS` (the Vercel URL, comma-separated with `http://localhost:3000`) to the secret. The website is in `web/` (see web/README.md).
-`--force` replaces the whole secret, so always pass every value again.
+`--force` replaces the whole secret with what is in `.env`, so keep every value there.
 **Remove `DEV_KEY` before real users arrive.**
 
 ## Local test (no GPU, no Modal)

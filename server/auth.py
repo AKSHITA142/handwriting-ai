@@ -30,7 +30,7 @@ def user_from_header(authorization: str | None) -> str:
     token = authorization.split(" ", 1)[1].strip()
 
     dev = os.environ.get("DEV_KEY", "")
-    if dev:
+    if len(dev) >= 24 and "PASTE" not in dev.upper():   # a short or placeholder key would be guessable: ignore it
         key, _, name = token.partition(":")
         if hmac.compare_digest(key, dev):
             name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:32]

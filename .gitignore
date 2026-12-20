@@ -22,3 +22,6 @@ outputs/
 .DS_Store
 .vscode/
 .idea/
+
+# templates with no real values are safe to commit
+!.env.example

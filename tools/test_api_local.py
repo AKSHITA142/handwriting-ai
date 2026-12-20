@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, ".")
-os.environ["DEV_KEY"] = "testkey"
+os.environ["DEV_KEY"] = "testkey-local-0123456789abcd"
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 
 from fastapi.testclient import TestClient
@@ -45,8 +45,8 @@ def make_pages(n=3):
 store = JobStore({})
 backend = FakeBackend(WORK, store)
 c = TestClient(create_app(backend, store))
-H = {"Authorization": "Bearer testkey:alice"}
-H2 = {"Authorization": "Bearer testkey:bob"}
+H = {"Authorization": "Bearer testkey-local-0123456789abcd:alice"}
+H2 = {"Authorization": "Bearer testkey-local-0123456789abcd:bob"}
 
 
 def wait(job, h=H):
