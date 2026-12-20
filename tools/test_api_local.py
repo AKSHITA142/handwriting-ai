@@ -113,6 +113,30 @@ check("other user cannot get pdf", c.get(f"/jobs/{jid}/pdf", headers=H2).status_
 check("bad job id -> 404", c.get("/jobs/../../etc", headers=H).status_code == 404)
 check("warmup", c.post("/warmup", headers=H).status_code == 200)
 
+# the user's own blank notebook page
+from ml.layout.compose import TEMPLATES as _T, _blank_page
+def page_photo(kind="ruled", size=(1500, 2121)):
+    im = _blank_page(_T[kind]).rotate(1.2, fillcolor=(250, 250, 245)).resize(size)
+    bg = Image.new("RGB", (size[0] + 240, size[1] + 200), (70, 55, 45)); bg.paste(im, (120, 100))
+    buf = io.BytesIO(); bg.save(buf, "JPEG", quality=90); return buf.getvalue()
+r = c.post("/me/pages", headers=H, files={"file": ("blank.jpg", page_photo(), "image/jpeg")})
+check("own ruled page: lines found", r.status_code == 200 and r.json()["ruled"] and r.json()["lines"] >= 25, r.json())
+page = r.json()
+r = c.post("/me/pages", headers=H, files={"file": ("plain.jpg", page_photo("plain"), "image/jpeg")})
+check("own plain page: written as plain paper", r.status_code == 200 and not r.json()["ruled"], r.json())
+r = c.post("/me/pages", headers=H, files={"file": ("strip.jpg", page_photo(size=(1500, 500)), "image/jpeg")})
+check("a strip that is not page-shaped is refused", r.status_code == 400 and "whole page" in r.json()["detail"], r.json())
+check("page list", [p["id"] for p in c.get("/me/pages", headers=H).json()["pages"]][-1] == page["id"])
+check("thumbnail", c.get(page["thumb_url"], headers=H).headers["content-type"] == "image/jpeg")
+check("other user cannot see my page", c.get(page["thumb_url"], headers=H2).status_code == 404)
+r = c.post("/generate", headers=H, json={"text": text, "template": page["template"]})
+jj = wait(r.json()) if r.status_code == 200 else {"status": r.status_code, "error": r.text}
+check("generate on my own page", jj["status"] == "done", jj.get("error") or jj["result"])
+check("generate with someone else's page id -> 400",
+      c.post("/generate", headers=H2, json={"text": text, "template": page["template"]}).status_code == 400)
+check("delete page", c.delete(f"/me/pages/{page['id']}", headers=H).json()["ok"] is True)
+check("deleted page cannot be used", c.post("/generate", headers=H, json={"text": text, "template": page["template"]}).status_code == 400)
+
 # monthly GPU budget: every finished job was charged
 spent = store.spend_this_month()
 check("GPU time is being charged", spent > 0, f"${spent:.4f} so far (fake jobs: mostly the 2-min idle charge)")

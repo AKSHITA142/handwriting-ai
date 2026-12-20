@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { DEV_TOKEN } from "@/lib/config";
 import { supabase } from "@/lib/supabase";
-import AuthForm from "./_components/AuthForm";
+import Landing from "./_components/Landing";
+import Nav from "./_components/Nav";
 import Workspace from "./_components/Workspace";
 
 export default function Home() {
@@ -27,30 +28,30 @@ export default function Home() {
     return () => data.subscription.unsubscribe();
   }, []);
 
-  return (
-    <main className="page">
-      <header className="hero">
-        <h1>My Handwriting</h1>
-        <p className="muted">Turn notes, PDFs and photos into pages written in your own handwriting.</p>
-      </header>
-      {!ready ? (
-        <p className="muted">Loading…</p>
-      ) : token ? (
-        <Workspace
-          // a new user remounts everything (no state leaks between accounts)
-          key={email}
-          token={token}
-          email={email}
-          onSignOut={() => supabase?.auth.signOut()}
-        />
-      ) : supabase ? (
-        <AuthForm />
-      ) : (
+  const signOut = () => supabase?.auth.signOut();
+
+  if (!ready) {
+    return <main className="wrap muted">Loading…</main>;
+  }
+  if (!token && !supabase) {
+    return (
+      <main className="wrap">
         <p className="error">Sign-in is not set up yet (missing Supabase settings).</p>
-      )}
-      <footer className="muted small">
-        English only for now · tables, maths and diagrams are coming in later versions
-      </footer>
-    </main>
+      </main>
+    );
+  }
+  return (
+    <>
+      <Nav email={token ? email : undefined} onSignOut={signOut} />
+      <main>
+        {token ? (
+          // a new user remounts everything (no state leaks between accounts)
+          <Workspace key={email} token={token} />
+        ) : (
+          <Landing />
+        )}
+      </main>
+      <footer className="muted small">My Handwriting · a final-year project</footer>
+    </>
   );
 }

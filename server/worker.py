@@ -114,7 +114,11 @@ def generate_job(store: JobStore, job_id: str, uid: str, text: str, template: st
         def progress(done, total):
             store.progress(job_id, 0.05 + 0.85 * done / max(total, 1), f"Writing line {min(done, total)} of {total}")
 
-        r = text_to_pdf(text, profile, fe, str(out), template=template, read_fn=read_fn, progress=progress,
+        tpl = template
+        if template.startswith("custom:"):                 # the user's own notebook page
+            from ml.layout.custom_page import load_custom_page
+            tpl = load_custom_page(user_dir(data, uid) / "pages" / template[7:])
+        r = text_to_pdf(text, profile, fe, str(out), template=tpl, read_fn=read_fn, progress=progress,
                         log=lambda m: print(f"[{job_id}] {m}"))
         result = {"pages": r["pages"], "lines": r["lines"], "seconds": r["seconds_total"],
                   "mean_cer": r["mean_cer"], "pdf_url": f"/jobs/{job_id}/pdf"}

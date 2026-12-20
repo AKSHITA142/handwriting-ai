@@ -8,6 +8,10 @@
     GET  /me                                      -> profile summary + running job
     GET  /me/profile/sample.png                   -> sample line in the user's handwriting
     POST /warmup                                  -> start a GPU early (no job)
+    GET  /me/pages                                -> the user's own blank notebook pages
+    POST /me/pages       (1 photo of a blank page)-> analysed now (CPU): ruled lines + margin found
+    GET  /me/pages/{id}/thumb.jpg                 -> small preview
+    DELETE /me/pages/{id}
 """
 from __future__ import annotations
 
@@ -41,6 +45,9 @@ class Backend(Protocol):
     def cancel(self, call_id: str) -> None: ...                         # stop GPU work we gave up on
 
 
+PAGE_ID = re.compile(r"[0-9a-f]{12}")
+
+
 class GenerateIn(BaseModel):
     text: str
     template: str = "ruled"
@@ -51,7 +58,7 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
     store.on_stale = lambda job: job.get("call_id") and backend.cancel(job["call_id"])
     origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
-                       allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 
     def current_user(authorization: str | None = Header(default=None)) -> str:
         try:
@@ -161,6 +168,77 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
             raise HTTPException(404, "No handwriting profile yet.")
         return FileResponse(pdir / "sample.png", media_type="image/png")
 
+    # ---- the user's own blank notebook pages -------------------------------------------------
+    def pages_dir(uid: str) -> Path:
+        return user_dir(backend.data, uid) / "pages"
+
+    def list_pages(uid: str) -> list[dict]:
+        out = []
+        root = pages_dir(uid)
+        for d in sorted(root.iterdir() if root.exists() else [], key=lambda p: p.stat().st_mtime, reverse=True):
+            if (d / "page.json").exists():
+                info = json.loads((d / "page.json").read_text())["info"]
+                out.append({"id": d.name, "template": f"custom:{d.name}", "ruled": info["ruled"],
+                            "lines": info["lines"], "thumb_url": f"/me/pages/{d.name}/thumb.jpg"})
+        return out
+
+    @app.get("/me/pages")
+    def get_pages(uid: str = Depends(current_user)):
+        backend.before_read()
+        return {"pages": list_pages(uid)}
+
+    @app.post("/me/pages")
+    async def add_page(file: UploadFile = File(...), uid: str = Depends(current_user)):
+        from ml.layout.custom_page import PageError, analyse_page_or_explain, save_custom_page
+        if Path(file.filename or "").suffix.lower() not in IMAGE_EXT:
+            raise HTTPException(400, "Upload a photo of a blank notebook page (JPG, PNG or HEIC).")
+        data = await read_upload(file)
+        try:
+            store.take(uid, "page")
+        except LimitError as e:
+            raise HTTPException(429, str(e))
+        tmp = user_dir(backend.data, uid) / "uploads" / f"page_{uuid.uuid4().hex[:8]}"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        img_path = save_image(data, file.filename or "page.jpg", tmp)
+        try:
+            tpl, info = analyse_page_or_explain(open_image(img_path))
+        except PageError as e:
+            raise HTTPException(400, str(e))
+        except Exception:
+            raise HTTPException(400, "We could not read this photo. Try another one.")
+        finally:
+            img_path.unlink(missing_ok=True)
+        backend.before_read()
+        page_id = uuid.uuid4().hex[:12]
+        save_custom_page(pages_dir(uid) / page_id, tpl, info)
+        import shutil
+        for old in list_pages(uid)[limits.MAX_CUSTOM_PAGES:]:
+            shutil.rmtree(pages_dir(uid) / old["id"], ignore_errors=True)
+        backend.after_write()
+        page = next(p for p in list_pages(uid) if p["id"] == page_id)
+        page["note"] = (f"Found {info['lines']} ruled lines. Your writing will sit on them." if info["ruled"] else
+                        "No ruled lines found, so we'll write on it like plain paper.")
+        return page
+
+    @app.get("/me/pages/{page_id}/thumb.jpg")
+    def page_thumb(page_id: str, uid: str = Depends(current_user)):
+        backend.before_read()
+        f = pages_dir(uid) / page_id / "thumb.jpg"
+        if not PAGE_ID.fullmatch(page_id) or not f.exists():
+            raise HTTPException(404, "Page not found.")
+        return FileResponse(f, media_type="image/jpeg")
+
+    @app.delete("/me/pages/{page_id}")
+    def delete_page(page_id: str, uid: str = Depends(current_user)):
+        import shutil
+        backend.before_read()
+        d = pages_dir(uid) / page_id
+        if not PAGE_ID.fullmatch(page_id) or not d.exists():
+            raise HTTPException(404, "Page not found.")
+        shutil.rmtree(d, ignore_errors=True)
+        backend.after_write()
+        return {"ok": True}
+
     @app.post("/extract")
     async def extract_content(text: str | None = Form(default=None), file: UploadFile | None = File(default=None),
                               uid: str = Depends(current_user)):
@@ -211,9 +289,13 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         if len(text) > limits.MAX_TEXT_CHARS:
             raise HTTPException(400, f"The text is too long ({len(text)} characters). The limit is "
                                      f"{limits.MAX_TEXT_CHARS} (about 5 pages). Split it into parts.")
-        if body.template not in limits.TEMPLATES:
-            raise HTTPException(400, f"Unknown template. Use one of: {', '.join(limits.TEMPLATES)}.")
         backend.before_read()
+        if body.template.startswith("custom:"):
+            page_id = body.template[7:]
+            if not PAGE_ID.fullmatch(page_id) or not (pages_dir(uid) / page_id / "page.json").exists():
+                raise HTTPException(400, "That notebook page no longer exists. Choose another page.")
+        elif body.template not in limits.TEMPLATES:
+            raise HTTPException(400, f"Unknown template. Use one of: {', '.join(limits.TEMPLATES)}.")
         if current_profile_dir(backend.data, uid) is None:
             raise HTTPException(400, "Please upload your handwriting pages first.")
         return gpu_job(uid, "generate", {"text": text, "template": body.template})

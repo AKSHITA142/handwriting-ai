@@ -7,7 +7,7 @@ so the output looks like their notebook, not like a font. Small random changes p
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -32,6 +32,8 @@ class Template:
     rule_color: tuple = (150, 185, 225)
     margin_color: tuple = (225, 120, 120)
     ink: tuple = (22, 32, 78)          # blue-black ball pen
+    rows: list | None = None           # custom page: y of every ruled line found on the photo
+    background: Image.Image | None = field(default=None, repr=False)   # custom page: the photo itself
 
 
 TEMPLATES = {
@@ -49,10 +51,12 @@ def page_geometry(profile: StyleProfile, t: Template) -> dict:
     x0 = t.margin_x + 12 if t.margin_line else max(t.margin_x, int((profile.margin_left_frac or 0.08) * A4[0]))
     usable = A4[0] - x0 - t.right
     return {"scale": scale, "x0": x0, "usable_px": usable, "capacity_64": usable / scale * 0.97,
-            "lines_per_page": (A4[1] - t.top - t.bottom) // t.rule_gap + 1}
+            "lines_per_page": len(t.rows) if t.rows else (A4[1] - t.top - t.bottom) // t.rule_gap + 1}
 
 
 def _blank_page(t: Template) -> Image.Image:
+    if t.background is not None:                       # the user's own notebook page
+        return t.background.copy()
     page = Image.new("RGB", A4, t.paper)
     d = ImageDraw.Draw(page)
     if t.rules:
@@ -104,8 +108,8 @@ def _place(page: Image.Image, line: Image.Image, x: int, rule_y: int, scale: flo
 
 
 def compose_pages(planned: list[PlannedLine], images: list[Image.Image | None], profile: StyleProfile,
-                  template: str = "ruled", seed: int = 7) -> list[Image.Image]:
-    t = TEMPLATES[template]
+                  template: str | Template = "ruled", seed: int = 7) -> list[Image.Image]:
+    t = TEMPLATES[template] if isinstance(template, str) else template
     geo = page_geometry(profile, t)
     rng = random.Random(seed)
     xh_page = geo["scale"] * (profile.x_height_px or 16)
@@ -115,7 +119,7 @@ def compose_pages(planned: list[PlannedLine], images: list[Image.Image | None], 
             page = _blank_page(t); pages.append(page); row = 0
             if not pl.runs:                            # no empty line at the top of a page
                 continue
-        rule_y = t.top + row * t.rule_gap
+        rule_y = t.rows[row] if t.rows else t.top + row * t.rule_gap
         if img is not None:
             x = geo["x0"] + pl.indent_px * geo["scale"] + rng.uniform(-0.25, 0.35) * xh_page
             _place(page, img, x, rule_y, geo["scale"], int(A4[0] - t.right - x), t, rng,

@@ -31,7 +31,7 @@ export default function AuthForm() {
   }
 
   return (
-    <form className="card auth" onSubmit={submit}>
+    <form className="card" onSubmit={submit}>
       <h2>{mode === "signin" ? "Sign in" : "Create your account"}</h2>
       <label>
         Email
@@ -50,7 +50,7 @@ export default function AuthForm() {
       </label>
       {error && <p className="error">{error}</p>}
       {info && <p className="info">{info}</p>}
-      <button className="primary" disabled={busy}>
+      <button className="primary big" disabled={busy}>
         {busy ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
       </button>
       <p className="muted small">

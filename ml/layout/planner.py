@@ -66,9 +66,12 @@ def plan_lines(text: str, capacity_px: float, char_w: float) -> list[PlannedLine
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     out: list[PlannedLine] = []
     for bi, par in enumerate(paragraphs):
-        heading = _is_heading(par)
-        par = par.lstrip("#").strip() if heading else par
-        for li, source_line in enumerate(par.split("\n")):          # single newline = forced break
+        source_lines = par.split("\n")                               # single newline = forced break
+        whole = len(source_lines) == 1 and _is_heading(par)          # a short line on its own = heading
+        for li, source_line in enumerate(source_lines):
+            # "# Title" heads only its own line, so "# Title\ntext\n- bullet" typed without blank lines works
+            heading = whole or source_line.lstrip().startswith("#")
+            source_line = source_line.strip().lstrip("#").strip() if heading else source_line
             m = BULLET.match(source_line) if not heading else None
             if m:
                 marker = m.group(0).strip()

@@ -14,9 +14,10 @@ MAX_IMAGE_SIDE = 4000                 # bigger photos are scaled down before sav
 # generation
 MAX_TEXT_CHARS = 12000                # about 5 notebook pages of handwriting
 TEMPLATES = ("ruled", "ruled_wide", "plain")
+MAX_CUSTOM_PAGES = 6                  # the user's own blank notebook pages kept per user (oldest removed)
 
 # per user per day (UTC)
-DAILY = {"profile": 3, "generate": 15, "ocr": 30}
+DAILY = {"profile": 3, "generate": 15, "ocr": 30, "page": 10}
 
 # a job that has been "running" longer than this is treated as dead
 JOB_STALE_SECONDS = 45 * 60

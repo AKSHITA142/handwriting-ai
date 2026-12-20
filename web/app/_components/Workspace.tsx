@@ -3,11 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, Extraction, Job, Me, postJson, saveBlob, waitForJob } from "@/lib/api";
 import { TEMPLATE_NAMES } from "@/lib/config";
-import Progress from "./Progress";
+import PagePicker from "./PagePicker";
+import Progress, { track, Tracked } from "./Progress";
 
 const MAX_UPLOAD_MB = 15;
 const PHOTO_ACCEPT = "image/*,.heic,.heif";
 const CONTENT_ACCEPT = ".pdf,.txt,.md,image/*,.heic,.heif";
+const SECONDS_PER_LINE = 1.6;          // measured on Modal T4 (Day 5: 8 lines in 12 s, plus page assembly)
+const CHARS_PER_LINE = 55;
 
 function describeSkipped(skipped: Record<string, number>): string {
   const names: Record<string, string> = { table: "table", math: "maths formula", diagram: "diagram" };
@@ -15,23 +18,36 @@ function describeSkipped(skipped: Record<string, number>): string {
   return parts.length ? `Left out: ${parts.join(", ")} (support for these comes in a later version).` : "";
 }
 
-export default function Workspace({ token, email, onSignOut }: { token: string; email: string; onSignOut: () => void }) {
+function estimate(text: string): string {
+  const lines = text
+    .split("\n")
+    .reduce((n, l) => n + Math.max(1, Math.ceil(l.trim().length / CHARS_PER_LINE)), 0);
+  const sec = lines * SECONDS_PER_LINE + 8;
+  const pages = Math.max(1, Math.ceil(lines / 28));
+  const time = sec < 60 ? `about ${Math.max(10, Math.round(sec / 10) * 10)} seconds` : `about ${Math.round(sec / 60)} min`;
+  return `≈ ${lines} lines on ${pages} page${pages > 1 ? "s" : ""} · ${time}`;
+}
+
+export default function Workspace({ token }: { token: string }) {
   const [me, setMe] = useState<Me | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [job, setJob] = useState<Job | null>(null);          // the one GPU job that may be running
+  const [job, setJob] = useState<Tracked | null>(null);       // the one GPU job that may be running
   const [sampleUrl, setSampleUrl] = useState("");
 
   const [pages, setPages] = useState<File[]>([]);
   const [profileError, setProfileError] = useState("");
+  const [replacing, setReplacing] = useState(false);
 
+  const [tab, setTab] = useState<"type" | "upload">("type");
   const [text, setText] = useState("");
   const [extractInfo, setExtractInfo] = useState<string[]>([]);
   const [contentError, setContentError] = useState("");
   const [extracting, setExtracting] = useState(false);
+  const [drag, setDrag] = useState(false);
 
   const [template, setTemplate] = useState("ruled");
   const [genError, setGenError] = useState("");
-  const [pdfJob, setPdfJob] = useState<{ id: string; pages: number } | null>(null);
+  const [pdfJob, setPdfJob] = useState<{ id: string; pages: number; seconds: number } | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const unmounted = useRef(false);
@@ -66,8 +82,8 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
 
   const runJob = useCallback(
     async (start: Job) => {
-      setJob(start);
-      const done = await waitForJob(token, start.id, setJob, () => unmounted.current);
+      setJob((prev) => track(prev, start));
+      const done = await waitForJob(token, start.id, (j) => setJob((prev) => track(prev, j)), () => unmounted.current);
       setJob(null);
       if (done.status === "failed") throw new ApiError(done.error || "The job failed. Please try again.", 500);
       return done;
@@ -78,11 +94,12 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
   async function finishJob(done: Job) {
     if (done.kind === "profile") {
       setPages([]);
+      setReplacing(false);
       await loadMe();
     } else if (done.kind === "ocr") {
       applyExtraction(done.result as unknown as Extraction);
     } else if (done.kind === "generate") {
-      setPdfJob({ id: done.id, pages: Number(done.result?.pages || 0) });
+      setPdfJob({ id: done.id, pages: Number(done.result?.pages || 0), seconds: Number(done.result?.seconds || 0) });
     }
   }
   const finishRef = useRef(finishJob);
@@ -116,7 +133,7 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
   }, [token, runJob]);
 
   function warmUp() {
-    // Start the GPU while the user is still preparing text, so "Generate" is quick. At most every 5 min.
+    // Start the GPU while the user is still preparing text, so "Write" is quick. At most every 5 min.
     if (!me?.profile || !me.gpu_available || Date.now() - lastWarm.current < 5 * 60_000) return;
     lastWarm.current = Date.now();
     postJson(token, "/warmup", {}).catch(() => {});
@@ -124,15 +141,17 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
 
   function applyExtraction(ex: Extraction) {
     setText(ex.text);
+    setTab("type");
     const info = [...(ex.notes || [])];
     const skipped = describeSkipped(ex.skipped || {});
     if (skipped) info.push(skipped);
+    info.unshift("Here is the text we found. Check it and fix anything before writing.");
     setExtractInfo(info);
     setPdfJob(null);
     warmUp();
   }
 
-  // ---- step 1: handwriting -------------------------------------------------------------------
+  // ---- 1. handwriting ------------------------------------------------------------------------
   function choosePages(list: FileList | null) {
     setProfileError("");
     const files = Array.from(list || []);
@@ -159,7 +178,7 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
     }
   }
 
-  // ---- step 2: content -----------------------------------------------------------------------
+  // ---- 2. content ----------------------------------------------------------------------------
   async function uploadContent(file: File | undefined) {
     if (!file) return;
     setContentError("");
@@ -182,7 +201,7 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
     }
   }
 
-  // ---- step 3: write -------------------------------------------------------------------------
+  // ---- 4. write ------------------------------------------------------------------------------
   async function generate() {
     setGenError("");
     setPdfJob(null);
@@ -208,15 +227,17 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
 
   if (!me) {
     return (
-      <div className="card">
-        {loadError ? (
-          <>
-            <p className="error">{loadError}</p>
-            <button onClick={loadMe}>Try again</button>
-          </>
-        ) : (
-          <p className="muted">Loading…</p>
-        )}
+      <div className="wrap">
+        <div className="card">
+          {loadError ? (
+            <>
+              <p className="error">{loadError}</p>
+              <button onClick={loadMe}>Try again</button>
+            </>
+          ) : (
+            <p className="muted">Loading your desk…</p>
+          )}
+        </div>
       </div>
     );
   }
@@ -225,152 +246,233 @@ export default function Workspace({ token, email, onSignOut }: { token: string; 
   const maxChars = me.limits.max_text_chars;
   const profile = me.profile;
   const [minPages, maxPages] = me.limits.profile_pages;
+  const pageName = template.startsWith("custom:") ? "your own page" : TEMPLATE_NAMES[template] || template;
+  const showUploader = !profile || replacing;
 
   return (
-    <>
-      <div className="account small muted">
-        Signed in as {email}{" "}
-        <button className="link" onClick={onSignOut}>
-          Sign out
-        </button>
-      </div>
-
+    <div className="wrap">
       {/* ---------------- 1. handwriting ---------------- */}
       <section className="card">
-        <h2>
-          <span className="step">1</span> Your handwriting
-        </h2>
-        {profile ? (
-          <div className="profile">
+        <div className="card-head">
+          <span className={`step ${profile ? "done" : ""}`}>{profile ? "✓" : "1"}</span>
+          <h2>Your handwriting</h2>
+          {profile && !replacing && (
+            <button className="right" disabled={busy} onClick={() => setReplacing(true)}>
+              Replace
+            </button>
+          )}
+        </div>
+        {profile && (
+          <div className="row" style={{ alignItems: "flex-start" }}>
             {sampleUrl && (
               // eslint-disable-next-line @next/next/no-img-element
               <img className="sample" src={sampleUrl} alt="A sample line written in your handwriting" />
             )}
-            <p className="small muted">
-              Learned from {profile.good_lines} clear lines on your pages.
-            </p>
-            {profile.warnings.map((w) => (
-              <p key={w} className="warn small">
-                {w}
-              </p>
-            ))}
+            <div className="chips">
+              <span className="chip">{profile.good_lines} clear lines learned</span>
+              <span className="chip">{profile.references} style samples</span>
+            </div>
           </div>
-        ) : (
-          <p className="muted">
-            Upload {minPages}–{maxPages} photos of notebook pages you wrote by hand. Take them in good light, from straight
-            above, with the whole page in the picture. Pages with numbers and many different letters work best.
-          </p>
         )}
-        <div className="row">
-          <label className={`button ${busy ? "disabled" : ""}`}>
-            {pages.length ? "Add more photos" : profile ? "Replace with new pages" : "Choose photos"}
-            <input
-              type="file"
-              accept={PHOTO_ACCEPT}
-              multiple
-              hidden
-              disabled={busy}
-              onChange={(e) => {
-                choosePages(e.target.files);
-                e.target.value = "";
-              }}
-            />
-          </label>
-          {pages.length > 0 && (
-            <>
-              <span className="small">
-                {pages.length} photo{pages.length > 1 ? "s" : ""} chosen{" "}
-                <button className="link" disabled={busy} onClick={() => setPages([])}>
-                  clear
+        {profile?.warnings.map((w) => (
+          <p key={w} className="warn small">
+            {w}
+          </p>
+        ))}
+        {showUploader && (
+          <>
+            <p className="muted">
+              Upload {minPages}–{maxPages} photos of notebook pages <b>you wrote by hand</b>: good light, from straight
+              above, the whole page in the picture. Pages with numbers and many different letters work best.
+            </p>
+            <div className="row">
+              <label className={`button ${busy ? "disabled" : ""}`}>
+                {pages.length ? "➕ Add more photos" : "📷 Choose photos"}
+                <input
+                  type="file"
+                  accept={PHOTO_ACCEPT}
+                  multiple
+                  hidden
+                  disabled={busy}
+                  onChange={(e) => {
+                    choosePages(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              {pages.length > 0 && (
+                <>
+                  <span className="small">
+                    {pages.length} photo{pages.length > 1 ? "s" : ""} chosen{" "}
+                    <button className="link" disabled={busy} onClick={() => setPages([])}>
+                      clear
+                    </button>
+                  </span>
+                  <button className="primary" disabled={busy} onClick={uploadProfile}>
+                    Learn my handwriting
+                  </button>
+                </>
+              )}
+              {replacing && (
+                <button className="link" disabled={busy} onClick={() => setReplacing(false)}>
+                  cancel
                 </button>
-              </span>
-              <button className="primary" disabled={busy} onClick={uploadProfile}>
-                Learn my handwriting
-              </button>
-            </>
-          )}
-        </div>
+              )}
+            </div>
+          </>
+        )}
         {job?.kind === "profile" && <Progress job={job} />}
         {profileError && <p className="error">{profileError}</p>}
       </section>
 
-      {/* ---------------- 2. content ---------------- */}
-      <section className={`card ${profile ? "" : "dim"}`}>
-        <h2>
-          <span className="step">2</span> What should I write?
-        </h2>
-        <p className="muted small">
-          Paste or type below, or upload a PDF, photo or screenshot and check the text before writing.
-        </p>
-        <textarea
-          value={text}
-          rows={12}
-          placeholder={"# Heading\nA paragraph of notes...\n- a bullet point"}
-          onChange={(e) => {
-            setText(e.target.value);
-            setPdfJob(null);
-            if (e.target.value.length > 40) warmUp();
-          }}
-        />
-        <div className="row between">
-          <label className={`button ${busy ? "disabled" : ""}`}>
-            {extracting ? "Reading file…" : "Upload a file"}
-            <input
-              type="file"
-              accept={CONTENT_ACCEPT}
-              hidden
-              disabled={busy}
-              onChange={(e) => {
-                uploadContent(e.target.files?.[0]);
-                e.target.value = "";
-              }}
-            />
-          </label>
-          <span className={`small ${text.length > maxChars ? "error" : "muted"}`}>
-            {text.length.toLocaleString()} / {maxChars.toLocaleString()} characters
-          </span>
-        </div>
-        {job?.kind === "ocr" && <Progress job={job} />}
-        {extractInfo.map((n) => (
-          <p key={n} className="info small">
-            {n}
-          </p>
-        ))}
-        {contentError && <p className="error">{contentError}</p>}
-      </section>
-
-      {/* ---------------- 3. write ---------------- */}
-      <section className={`card ${profile && text.trim() ? "" : "dim"}`}>
-        <h2>
-          <span className="step">3</span> Write it in my handwriting
-        </h2>
-        <div className="templates">
-          {me.limits.templates.map((t) => (
-            <label key={t} className={`template ${template === t ? "on" : ""}`}>
-              <input type="radio" name="template" value={t} checked={template === t} onChange={() => setTemplate(t)} />
-              <span className={`swatch ${t}`} />
-              {TEMPLATE_NAMES[t] || t}
-            </label>
-          ))}
-        </div>
-        <div className="row">
-          <button
-            className="primary"
-            disabled={busy || !profile || !text.trim() || text.length > maxChars}
-            onClick={generate}
-          >
-            Write my PDF
-          </button>
-          {pdfJob && (
-            <button className="primary success" onClick={download} disabled={downloading}>
-              {downloading ? "Downloading…" : `Download PDF${pdfJob.pages ? ` (${pdfJob.pages} page${pdfJob.pages > 1 ? "s" : ""})` : ""}`}
+      {/* ---------------- 2 + 3 side by side ---------------- */}
+      <div className="duo">
+        <section className={`card ${profile ? "" : "dim"}`}>
+          <div className="card-head">
+            <span className={`step ${text.trim() ? "done" : ""}`}>{text.trim() ? "✓" : "2"}</span>
+            <h2>What should I write?</h2>
+          </div>
+          <div className="tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "type"} className={tab === "type" ? "on" : ""} onClick={() => setTab("type")}>
+              ✏️ Type or paste
             </button>
+            <button
+              role="tab"
+              aria-selected={tab === "upload"}
+              className={tab === "upload" ? "on" : ""}
+              onClick={() => setTab("upload")}
+            >
+              📎 Upload a file
+            </button>
+          </div>
+          {tab === "type" ? (
+            <>
+              <textarea
+                value={text}
+                rows={12}
+                aria-label="Text to write"
+                placeholder={"# Photosynthesis\nPlants make their own food using sunlight...\n- Carbon dioxide from the air\n- Water from the soil"}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  setPdfJob(null);
+                  if (e.target.value.length > 40) warmUp();
+                }}
+              />
+              <div className="row between">
+                <span className="muted small"># for a heading, - for a bullet point</span>
+                <span className={`small ${text.length > maxChars ? "error" : "muted"}`}>
+                  {text.length.toLocaleString()} / {maxChars.toLocaleString()}
+                </span>
+              </div>
+            </>
+          ) : (
+            <label
+              className={`dropzone ${drag ? "drag" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDrag(true);
+              }}
+              onDragLeave={() => setDrag(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDrag(false);
+                if (!busy) uploadContent(e.dataTransfer.files?.[0]);
+              }}
+            >
+              <span className="big-icon" aria-hidden>
+                {extracting ? "⏳" : "📄"}
+              </span>
+              <b>{extracting ? "Reading your file…" : "Drop a file here, or click to choose"}</b>
+              <span className="muted small">PDF, photo of a page, screenshot or .txt · up to {MAX_UPLOAD_MB} MB</span>
+              <input
+                type="file"
+                accept={CONTENT_ACCEPT}
+                hidden
+                disabled={busy}
+                onChange={(e) => {
+                  uploadContent(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
           )}
+          {job?.kind === "ocr" && <Progress job={job} />}
+          {extractInfo.map((n) => (
+            <p key={n} className="info small">
+              {n}
+            </p>
+          ))}
+          {contentError && <p className="error">{contentError}</p>}
+        </section>
+
+        <section className={`card ${profile ? "" : "dim"}`}>
+          <div className="card-head">
+            <span className="step done">3</span>
+            <h2>Choose your page</h2>
+          </div>
+          <PagePicker
+            token={token}
+            templates={me.limits.templates}
+            value={template}
+            onChange={(t) => {
+              setTemplate(t);
+              setPdfJob(null);
+            }}
+            disabled={busy}
+          />
+        </section>
+      </div>
+
+      {/* ---------------- 4. write ---------------- */}
+      <section className={`card ${profile && text.trim() ? "" : "dim"}`}>
+        <div className="card-head">
+          <span className={`step ${pdfJob ? "done" : ""}`}>{pdfJob ? "✓" : "4"}</span>
+          <h2>Get your handwritten PDF</h2>
         </div>
-        {!profile && <p className="muted small">First teach it your handwriting in step 1.</p>}
-        {job?.kind === "generate" && <Progress job={job} />}
+        {job?.kind === "generate" ? (
+          <Progress job={job} />
+        ) : pdfJob ? (
+          <div className="result">
+            <span style={{ fontSize: "1.8rem" }} aria-hidden>
+              🎉
+            </span>
+            <span>
+              <b>Your PDF is ready</b>
+              <br />
+              <span className="small muted">
+                {pdfJob.pages} page{pdfJob.pages === 1 ? "" : "s"} on {pageName}
+                {pdfJob.seconds ? ` · written in ${Math.round(pdfJob.seconds)} s` : ""}
+              </span>
+            </span>
+            <button className="primary success big" style={{ marginLeft: "auto" }} onClick={download} disabled={downloading}>
+              {downloading ? "Downloading…" : "⬇️ Download PDF"}
+            </button>
+          </div>
+        ) : (
+          <div className="row between">
+            <span className="muted small">
+              {!profile
+                ? "First teach it your handwriting (step 1)."
+                : !text.trim()
+                  ? "Add some text in step 2."
+                  : `${estimate(text)} on ${pageName}. Add up to a minute if the GPU is asleep.`}
+            </span>
+            <button
+              className="primary big"
+              disabled={busy || !profile || !text.trim() || text.length > maxChars}
+              onClick={generate}
+            >
+              ✍️ Write my PDF
+            </button>
+          </div>
+        )}
+        {pdfJob && !job && (
+          <button className="link small" style={{ alignSelf: "flex-start" }} onClick={generate} disabled={busy}>
+            Write it again
+          </button>
+        )}
         {genError && <p className="error">{genError}</p>}
       </section>
-    </>
+    </div>
   );
 }
