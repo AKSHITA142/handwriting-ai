@@ -16,7 +16,7 @@ class FakeFE:
     """Stands in for FastEruku: draws the text in a font, 64 px tall."""
     font = ImageFont.load_default(size=40)
 
-    def style_latents(self, img):
+    def style_latents(self, img, sample=True):
         return None
 
     def generate(self, style, texts, max_new_tokens=None):

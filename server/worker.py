@@ -76,10 +76,16 @@ def profile_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], d
         if good < limits.PROFILE_MIN_GOOD_LINES or len(profile.reference_lines) < limits.PROFILE_MIN_REFERENCES:
             raise ValueError(f"We could read only {good} clear lines. Upload {limits.PROFILE_MIN_PAGES}-5 full "
                              "pages, photographed straight from above in good light, with the whole page in view.")
-        store.progress(job_id, 0.8, "Writing a sample line in your handwriting")
-        ref = profile.reference_lines[0]
+        store.progress(job_id, 0.65, "Testing which of your lines Eruku writes best from")
+        from ml.generate.line_writer import choose_page_references, rank_references
+        from ml.generate.postprocess import remove_trailing_specks, restore_ink
+        from ml.style.profile import save_profile
+        rank_references(fe, profile, read_fn, log=lambda m: print(f"[{job_id}] {m}"))
+        save_profile(profile, out / "profile.json")
+        store.progress(job_id, 0.9, "Writing a sample line in your handwriting")
+        ref = choose_page_references(profile, [SAMPLE_TEXT], 1)[0]
         raw = fe.generate(fe.style_latents(Image.open(ref.image_path)), [SAMPLE_TEXT])[0]
-        raw.image.save(out / "sample.png")
+        restore_ink(remove_trailing_specks(raw.image, SAMPLE_TEXT)).save(out / "sample.png")
         missing = "".join(ch for ch in profile.missing_chars if ch.islower() or ch.isdigit())
         result = {
             "lines_found": len(lines), "good_lines": good, "references": len(profile.reference_lines),
@@ -107,6 +113,13 @@ def generate_job(store: JobStore, job_id: str, uid: str, text: str, template: st
         if pdir is None:
             raise ValueError("Please upload your handwriting pages first.")
         profile = load_profile(pdir / "profile.json")
+        if not any(l.gen_score is not None for l in profile.reference_lines):
+            # profile made before reference ranking existed: rank once (~10 s), then keep it
+            from ml.generate.line_writer import rank_references
+            from ml.style.profile import save_profile
+            store.progress(job_id, 0.02, "Getting to know your handwriting (first time only)")
+            rank_references(fe, profile, read_fn, log=lambda m: print(f"[{job_id}] {m}"))
+            save_profile(profile, pdir / "profile.json")
         out = user_dir(data, uid) / "outputs" / f"{job_id}.pdf"
         out.parent.mkdir(parents=True, exist_ok=True)
         store.progress(job_id, 0.02, "Planning the pages")

@@ -56,6 +56,8 @@ class StyleLine:
     verdict: str = "good"             # good | weak | skip (from reference_check)
     width64: int = 0                  # width when scaled to 64 px tall
     page: str = ""                    # source page name
+    gen_score: float | None = None    # how well Eruku writes FROM this line (lower = better):
+                                      # broken pieces per letter + read-back errors on a test sentence
 
 
 @dataclass
@@ -74,3 +76,5 @@ class StyleProfile:
     margin_left_frac: float = 0.0     # left margin as a fraction of page width
     missing_chars: str = ""           # characters never seen in the uploaded pages
     fingerprint: Any = None           # filled by the future multi-reference model; unused in v1
+    own_pieces_per_letter: float | None = None   # how joined-up the writer's OWN lines are (ink pieces
+                                      # per letter); a generated line clearly above this = broken strokes

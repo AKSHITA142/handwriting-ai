@@ -14,6 +14,7 @@ venv/
 
 # outputs and data (never commit handwriting photos or generated PDFs)
 day5_out/
+debug_out/
 day4-content/
 outputs/
 *.zip
