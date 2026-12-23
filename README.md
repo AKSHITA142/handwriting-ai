@@ -6,6 +6,12 @@ Upload a few notebook pages of your own handwriting, then give it any content â€
 or a photo of a textbook page â€” and get back a PDF of that content written in *your* handwriting on a
 notebook template.
 
+## Main pipeline (new)
+
+Photo of handwriting -> clean lines -> Eruku -> blue ballpoint ink -> notebook pages. Code: `ml/handwriting/`,
+commands: `tools/my_handwriting.py` (how to use it is at the top of that file), test: `tools/test_pipeline.py`, `tools/test_ballpoint.py`.
+The website still uses the older pipeline (`ml/pipeline.py`) until this one is connected.
+
 ## How it works
 
 ```

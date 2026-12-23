@@ -7,7 +7,6 @@ The real job code (server/worker.py -> ml/...) runs; only Eruku, TrOCR and Paddl
 import io
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 

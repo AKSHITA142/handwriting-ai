@@ -123,7 +123,55 @@ def _trim_isolated_ends(ids, stats, w, gap_frac=0.04, area_frac=0.06, core_h=Non
     return [i for c in clusters for i in c[2]]
 
 
-def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | None = None):
+def _pen_on_ruling(rgb: np.ndarray, binv: np.ndarray, ink: np.ndarray, ruling: np.ndarray):
+    """Pen strokes that were erased together with the ruled line they sit on.
+
+    Learns from this photo what the pen looks like (middle of the strokes kept so far) and what the
+    bare ruled line looks like (ruling far from any stroke), in colour, and gives back the erased
+    pixels that look like pen and touch a stroke. Returns (mask, separation); an empty mask when
+    pen and line look too alike to tell apart (e.g. a black pen on dark grey lines).
+    """
+    empty = np.zeros_like(ink)
+    chans = []
+    for c in range(3):                                      # each colour relative to the paper around it
+        ch = rgb[..., c]
+        bg = cv2.medianBlur(cv2.dilate(ch, np.ones((7, 7), np.uint8)), 31)
+        chans.append(cv2.divide(ch, bg, scale=255))
+    x = np.dstack(chans).astype(np.float32)
+    pen = (cv2.erode(ink, _rect(3, 3)) > 0)
+    near_ink = cv2.dilate(ink, _rect(25, 25)) > 0
+    line = (cv2.bitwise_and(binv, ruling) > 0) & ~near_ink
+    if pen.sum() < 500 or line.sum() < 500:
+        return empty, 0.0
+    a, b = x[pen], x[line]
+    ma, mb = a.mean(0), b.mean(0)
+    cov = np.cov(a.T) + np.cov(b.T) + np.eye(3)
+    axis = np.linalg.solve(cov, ma - mb)                    # Fisher: the colour direction that separates best
+    pa, pb = a @ axis, b @ axis
+    sep = float((pa.mean() - pb.mean()) / (pa.std() + pb.std() + 1e-6))
+    if sep < 1.0:
+        return empty, sep
+    cut = (pa.mean() * pb.std() + pb.mean() * pa.std()) / (pa.std() + pb.std())
+    cand = ((x @ axis > cut) & (binv > 0) & (ruling > 0) & (ink == 0)).astype(np.uint8) * 255
+    # the line's own edge can look pen-coloured, but only as a sliver: a real stroke is about as
+    # thick as the pen, so drop what is much thinner than that
+    core = cv2.distanceTransform(ink, cv2.DIST_L2, 3)
+    ridge = core[(core > 1) & (core >= cv2.dilate(core, _rect(3, 3)))]
+    pen_w = 2 * float(np.median(ridge)) if ridge.size else 4.0
+    thick = cv2.morphologyEx(cv2.bitwise_or(ink, cand), cv2.MORPH_OPEN, _rect(1, max(2, round(0.7 * pen_w))))
+    cand = cv2.bitwise_and(cand, thick)
+    # keep only pieces that join a stroke; lone pen-coloured dots on the line are noise
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
+    touch = np.unique(lab[(cv2.dilate(ink, _rect(3, 3)) > 0) & (cand > 0)])
+    good = np.zeros(n, bool)
+    good[touch] = True
+    good[0] = False
+    good &= st[:, 4] >= 4
+    return np.where(good[lab], 255, 0).astype(np.uint8), sep
+
+
+def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | None = None,
+                  keep_pen_on_ruling: bool = False):
     """Notebook photo (page or strip) -> list of clean single-line images.
 
     1. resize to a working width, flatten lighting (divide by blurred background)
@@ -132,12 +180,20 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
     3. repair letter strokes that were cut where they crossed a ruled line
     4. drop specks and blobs touching the left/right border (page curl, binding)
     5. cut text lines by horizontal projection; give each ink blob to one line
+
+    keep_pen_on_ruling: use colour to give back pen strokes erased with the ruled line under them
+    (letters written ON the line otherwise lose their bottoms: "box" -> "hox").
     """
-    gray = np.array(ImageOps.exif_transpose(photo).convert("L"))
+    upright = ImageOps.exif_transpose(photo)
+    gray = np.array(upright.convert("L"))
     scale = float(np.clip(1800 / gray.shape[1], 0.4, 4.0))
     gray = cv2.resize(gray, None, fx=scale, fy=scale,
                       interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
     h, w = gray.shape
+    rgb = None
+    if keep_pen_on_ruling:
+        rgb = cv2.resize(np.array(upright.convert("RGB")), (w, h),
+                         interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
 
     bg = cv2.medianBlur(cv2.dilate(gray, np.ones((7, 7), np.uint8)), 31)
     norm = cv2.divide(gray, bg, scale=255)
@@ -148,6 +204,8 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
     if abs(angle) > 0.05:
         M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
         norm = cv2.warpAffine(norm, M, (w, h), flags=cv2.INTER_CUBIC, borderValue=255)
+        if rgb is not None:
+            rgb = cv2.warpAffine(rgb, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         binv = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
 
     # horizontal ruling: long runs, plus short collinear pieces next to them
@@ -171,6 +229,10 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
     # repair strokes cut by a horizontal ruled line (vertical closing inside the ruling band)
     closed = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, _rect(1, 9))
     ink = cv2.bitwise_or(ink, cv2.bitwise_and(closed, ruling))
+    pen_sep = None
+    if rgb is not None:
+        back, pen_sep = _pen_on_ruling(rgb, binv, ink, ruling)
+        ink = cv2.bitwise_or(ink, back)
 
     n, labels, stats, cents = cv2.connectedComponentsWithStats(ink, connectivity=8)
     keep = np.zeros(n, bool)
@@ -268,5 +330,5 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
                       "core": [int(cores[k][0]), int(cores[k][1])]})
     if debug is not None:
         # boxes are in working coordinates (page resized to width w)
-        debug.update(norm=norm, ink=ink, ruling=ruling, bands=merged, boxes=boxes, width=w, height=h)
+        debug.update(pen_sep=pen_sep, norm=norm, ink=ink, ruling=ruling, bands=merged, boxes=boxes, width=w, height=h)
     return lines

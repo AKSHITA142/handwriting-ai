@@ -65,24 +65,46 @@ class FastEruku:
         return self.m.T5(**kw)
 
     @torch.inference_mode()
-    def generate(self, style: torch.Tensor, texts: list[str], max_new_tokens: int | None = None
-                 ) -> list[RawLine]:
-        """Write every text in `texts` with the same style latents (1, L, 8), in one batch."""
+    def generate(self, style: torch.Tensor, texts: list[str], max_new_tokens: int | None = None,
+                 style_text: str = "", guidance: float = 1.0) -> list[RawLine]:
+        """Write every text in `texts` with the same style latents (1, L, 8), in one batch.
+
+        style_text: what the reference line says. With it Eruku can match each letter to its shape in
+            the picture; it must be exactly what is written there. Eruku then marks the start of the new
+            text itself, like in its own generate().
+        guidance: > 1 pushes the writing towards the asked text (classifier-free guidance on the text).
+            Eruku's generate() never does this: its two passes are identical unless drop_text is set.
+        Defaults give exactly the live site's behaviour.
+        """
         m, B = self.m, len(texts)
         steps = max_new_tokens or max(token_budget(t) for t in texts)
         budgets = torch.tensor([min(steps, token_budget(t)) for t in texts], device=self.dev)
 
-        enc = m.tokenizer([f"<sog>{t}" for t in texts], padding=True, return_tensors="pt").to(self.dev)
-        encoder_outputs = self._t5_encoder(enc)
+        enc = m.tokenizer([f"{style_text}<sog>{t}" for t in texts], padding=True, return_tensors="pt").to(self.dev)
+        encoder_outputs, mask = self._t5_encoder(enc), enc.attention_mask
+        guided = guidance != 1.0
+        if guided:                                       # second half of the batch: same style, no text
+            blank = m.uncond_embedding.weight[None].expand(B, mask.shape[1], -1)
+            no_text = self._t5_encoder(None, blank, mask)
+            encoder_outputs.last_hidden_state = torch.cat(
+                [encoder_outputs.last_hidden_state, no_text.last_hidden_state])
+            mask = torch.cat([mask, mask])
+
+        def twice(x):
+            return torch.cat([x, x]) if guided else x
+
+        def last(out):
+            h = out.logits[:, -1:].float()
+            return h[B:] + (h[:B] - h[B:]) * guidance if guided else h
+
         sos = m.sos.weight[None].expand(B, 1, -1)
         sog = m.sog.weight[None].expand(B, 1, -1)
         # get_model_inputs() appends an all-ones "SOG placeholder" column after the style
         style = torch.cat([style, torch.ones(1, 1, style.shape[-1], device=self.dev)], dim=1)
-        prefix = torch.cat([sos, m.query_emb(style.expand(B, -1, -1)), sog], dim=1)
-
-        out = self._t5(encoder_outputs=encoder_outputs, attention_mask=enc.attention_mask,
-                       decoder_inputs_embeds=prefix, use_cache=True)
-        past, h = out.past_key_values, out.logits[:, -1:].float()
+        prefix = [sos, m.query_emb(style.expand(B, -1, -1))] + ([] if style_text else [sog])
+        out = self._t5(encoder_outputs=encoder_outputs, attention_mask=mask,
+                       decoder_inputs_embeds=twice(torch.cat(prefix, dim=1)), use_cache=True)
+        past, h = out.past_key_values, last(out)
 
         latents, specials = [], []
         done = torch.zeros(B, dtype=torch.bool, device=self.dev)
@@ -97,25 +119,31 @@ class FastEruku:
             if bool(done.all()):
                 break
             nxt = torch.where((special == 0)[:, None, None], sog, m.query_emb(vae))
-            out = self._t5(encoder_outputs=encoder_outputs, attention_mask=enc.attention_mask,
-                           decoder_inputs_embeds=nxt, past_key_values=past, use_cache=True)
-            past, h = out.past_key_values, out.logits[:, -1:].float()
+            out = self._t5(encoder_outputs=encoder_outputs, attention_mask=mask,
+                           decoder_inputs_embeds=twice(nxt), past_key_values=past, use_cache=True)
+            past, h = out.past_key_values, last(out)
 
         lat = torch.cat(latents, dim=1)                                  # (B, steps, 8)
         spc = torch.stack(specials, dim=1)                               # (B, steps)
         results = []
         for b in range(B):
             n = int(n_done[b])
-            z = m.z_rearrange(lat[b:b + 1, :n])                          # (1, 1, 8, n)
+            first = 0
+            if style_text:                                               # the start mark is not writing
+                sogs = (spc[b, :n] == 0).nonzero()
+                first = min(int(sogs[0]) + 1 if len(sogs) else 0, n - 1)
+            z = m.z_rearrange(lat[b:b + 1, first:n])                     # (1, 1, 8, n)
             img = torch.clamp(m.vae.decode(z.float()).sample, -1, 1)
             results.append(RawLine(self._to_pil(img), bool(spc[b, n - 1] == 1), n))
         return results
 
-    def _t5_encoder(self, enc):
+    def _t5_encoder(self, enc, embeds=None, mask=None):
+        kw = (dict(input_ids=enc.input_ids, attention_mask=enc.attention_mask) if embeds is None
+              else dict(inputs_embeds=embeds, attention_mask=mask))
         if self.fp16:
             with torch.autocast("cuda", dtype=torch.float16):
-                return self.m.T5.encoder(input_ids=enc.input_ids, attention_mask=enc.attention_mask)
-        return self.m.T5.encoder(input_ids=enc.input_ids, attention_mask=enc.attention_mask)
+                return self.m.T5.encoder(**kw)
+        return self.m.T5.encoder(**kw)
 
     def _to_pil(self, img: torch.Tensor) -> Image.Image:
         img = self.m._trim_white(img)
