@@ -69,6 +69,13 @@ def _store():
     return JobStore(jobs_dict)
 
 
+def _saving_store():
+    """For workers that make files: a job is "done" only when the API can see them."""
+    store = _store()
+    store.before_finish = data_vol.commit
+    return store
+
+
 @app.cls(image=writer_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=30 * 60,
          scaledown_window=GPU_IDLE_SECONDS, max_containers=MAX_WRITERS)
 class Writer:
@@ -118,9 +125,9 @@ class Writer:
         from server.worker import hand_job, profile_job
         data_vol.reload()
         if PIPELINE == "new":
-            hand_job(_store(), job_id, uid, page_paths, Path(DATA), self.reader, self.fe)
+            hand_job(_saving_store(), job_id, uid, page_paths, Path(DATA), self.reader, self.fe)
         else:
-            profile_job(_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
+            profile_job(_saving_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
 
     @modal.method()
@@ -128,9 +135,9 @@ class Writer:
         from server.worker import generate_job, write_job
         data_vol.reload()
         if PIPELINE == "new":
-            write_job(_store(), job_id, uid, text, template, sample, Path(DATA), self.fe)
+            write_job(_saving_store(), job_id, uid, text, template, sample, Path(DATA), self.fe)
         else:
-            generate_job(_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
+            generate_job(_saving_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
 
 

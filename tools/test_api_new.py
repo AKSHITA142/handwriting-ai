@@ -22,7 +22,7 @@ from ml.handwriting.ballpoint import INK  # noqa: E402
 from ml.handwriting.document import eruku_lines, make_document, parts_of  # noqa: E402
 from ml.handwriting.lines import text_lines  # noqa: E402
 from ml.layout.compose import TEMPLATES, Template, _blank_page  # noqa: E402
-from server import limits  # noqa: E402
+from server import limits, worker  # noqa: E402
 from server.api import create_app  # noqa: E402
 from server.jobs import JobStore  # noqa: E402
 from tools.fakes import FakeBackend, notebook_photo  # noqa: E402
@@ -180,7 +180,24 @@ def test_api(tmp: Path):
     check("a crash while waiting does not leave the user stuck", wait(job)["status"] == "failed" and store.active("dev-alice") is None)
 
 
+def test_saved_before_done():
+    store, seen = JobStore({}), []
+    job = store.create("u", "profile")
+    store.before_finish = lambda: seen.append(store.get(job["id"])["status"])
+    store.finish(job["id"], {})
+    check("files are saved before the job says done", seen == ["queued"] and store.get(job["id"])["status"] == "done")
+
+    def full():
+        raise OSError("disk full")
+
+    job = store.create("u", "profile")
+    store.before_finish = full
+    worker._run(store, job["id"], lambda: ({}, "ok"), "writer")
+    check("files that cannot be saved: the job fails, not \"done\"", store.get(job["id"])["status"] == "failed")
+
+
 if __name__ == "__main__":
+    test_saved_before_done()
     test_document()
     with tempfile.TemporaryDirectory() as tmp:
         test_api(Path(tmp))

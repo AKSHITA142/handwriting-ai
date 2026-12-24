@@ -21,6 +21,7 @@ class LimitError(Exception):
 class JobStore:
     def __init__(self, store: MutableMapping[str, Any]):
         self.s = store
+        self.before_finish = None     # set by the GPU workers: publish the files before the user is told "done"
         self.on_stale = None          # set by the API: cancels the GPU call of a job we give up on
 
     # ---- jobs -------------------------------------------------------------------------------
@@ -48,6 +49,8 @@ class JobStore:
         self.update(job_id, **f)
 
     def finish(self, job_id: str, result: dict, message: str = "Done") -> None:
+        if self.before_finish:
+            self.before_finish()
         self.update(job_id, status="done", progress=1.0, result=result, message=message)
         self._clear_active(job_id)
 
