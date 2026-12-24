@@ -67,6 +67,8 @@ class FakeBackend:
     def __init__(self, data, store):
         self.data, self.store, self.calls, self.cancelled = Path(data), store, {}, []
 
+    read_pages = None                        # what Qwen3-VL would give: a function -> the lines of every photo
+
     def before_read(self): pass
     def after_write(self): pass
 
@@ -84,7 +86,8 @@ class FakeBackend:
 
         target = {
             "choose": lambda: worker.choose_job(self.store, job_id, write_later),
-            "profile": (lambda: worker.hand_job(self.store, job_id, uid, kw["page_paths"], self.data, FakeReader(), fe))
+            "profile": (lambda: worker.hand_job(self.store, job_id, uid, kw["page_paths"], self.data, FakeReader(), fe,
+                                                self.read_pages))
             if new else lambda: worker.profile_job(self.store, job_id, uid, kw["page_paths"], self.data, fake_read, fe),
             "generate": write if new else lambda: worker.generate_job(self.store, job_id, uid, kw["text"], kw["template"], self.data,
                                                     fake_read, fe),

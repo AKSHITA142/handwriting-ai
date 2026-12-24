@@ -5,6 +5,7 @@
 The real job code runs; only Eruku and the reading model are faked. The old pipeline: tools/test_api_local.py.
 """
 import io
+import json
 import os
 import sys
 import tempfile
@@ -158,6 +159,24 @@ def test_api(tmp: Path):
         j, me = wait(job), c.get("/me", headers=H).json()["profile"]
         check(f"seen={seen}: with the recommended one, and it is saved",
               j["result"]["sample"] == me["recommended"] == me["pick"] and me["picked_by"] == "timer", str(j))
+
+    # what Qwen3-VL read
+    def says():
+        job = learn(1)
+        hand = json.loads((tmp / "users/dev-alice/profiles" / job["id"] / "hand.json").read_text())
+        return job["status"], " ".join(s["says"] for s in hand["samples"].values())
+
+    backend.read_pages = lambda: [["The quick, brown fox jumps over!"] * 20]
+    check("Qwen's words are used", says()[1].count("quick, brown") >= 2 and "quick brown" not in says()[1])
+    backend.read_pages = lambda: [["Something else is written here"]]
+    check("words that do not fit are not used", says()[0] == "done" and "Something" not in says()[1])
+
+    def late():
+        raise TimeoutError("too late")
+
+    backend.read_pages = late
+    check("Qwen fails: samples with TrOCR's words", says()[0] == "done" and "quick brown" in says()[1])
+    backend.read_pages = None
 
     # own notebook page and long text
     buf = io.BytesIO()

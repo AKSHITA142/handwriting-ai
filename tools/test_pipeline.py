@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from ml.handwriting import choose, soft_pen  # noqa: E402
 from ml.handwriting.lines import SAMPLE_TEXT, WIDTH, drop_specks, pairs_to_try, sample_sheet, text_lines  # noqa: E402
 from ml.handwriting.page import Placed, fill_rows, flow_pages, make_pages  # noqa: E402
+from ml.handwriting.read_page import match  # noqa: E402
 from ml.handwriting.photo import clean_photo, written_lines  # noqa: E402
 from ml.handwriting.writer import failed, halves, side_by_side  # noqa: E402
 from tools.my_handwriting import parse_pairs  # noqa: E402
@@ -51,6 +52,19 @@ def drawn(text: str, ink: int = 40, faint: int = -1, dy: int = 0) -> Image.Image
         d.text((x, 10 + dy), w, fill=150 if i == faint else ink, font=font)
         x += int(d.textlength(w, font=font)) + 26
     return im.crop((0, 0, x, 64)).convert("RGB")
+
+
+def test_match():
+    page = ["The quick brown fox jumps over the", "lazy dog today. Pack my box with", "5 dozen liquor jugs, before! sphinx of"]
+    read = ["The quick brown fox jumps over the", "lazy dog today pack my box with", "5 dozen liquor jugs, before 1 sphimx of"]
+    check("every line picture gets the words of its own line", match(read, page) == page)
+    check("a stain between the lines gets none", match([read[0], "0 0", *read[1:]], page) == [page[0], None, *page[1:]])
+    check("a line the page reader left out", match(read, [page[0], page[2]]) == [page[0], None, page[2]])
+    check("a line the cutting left out", match([read[0], read[2]], page) == [page[0], page[2]])
+    check("two lines read as one are not used", match(read, [page[0] + " " + page[1], page[2]]) == [None, None, page[2]])
+    check("nothing read: nothing changes", match(read, []) == [None] * 3 and match([], page) == [])
+    twice = ["Practice makes a man perfect.", "Practice makes a man perfect."]
+    check("the same line written twice", match(twice, twice) == twice)
 
 
 def test_lines():
@@ -236,6 +250,7 @@ def test_whole():
 
 
 if __name__ == "__main__":
+    test_match()
     test_lines()
     test_photo()
     test_samples()

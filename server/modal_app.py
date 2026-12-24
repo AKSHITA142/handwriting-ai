@@ -2,9 +2,10 @@
 
     modal deploy server/modal_app.py
 
-Three containers, each with its own image:
+Four containers, each with its own image:
     api     CPU  FastAPI (auth, limits, jobs, pasted text and digital PDFs)      always cheap
     Writer  T4   Eruku + TrOCR: build style profiles, write handwritten PDFs       PyTorch image
+    PageReader T4 Qwen3-VL: what the photos of someone's writing say (needs a newer transformers than Eruku)
     Reader  T4   PaddleOCR-VL: photos, screenshots, scanned PDFs                  Paddle image, no PyTorch
 They share a Volume (uploads, profiles, PDFs) and a Dict (job status). Model weights are cached in a
 second Volume so they download once, not on every cold start.
@@ -27,7 +28,7 @@ secrets = [modal.Secret.from_name("handwriting-secrets")]
 # Cost control: one container of each GPU worker. Extra jobs wait in Modal's queue (the app shows
 # "Waiting for a free GPU"). Raise when there are more users and credit.
 MAX_WRITERS, MAX_READERS = 1, 1
-from server.limits import GPU_IDLE_SECONDS, PIPELINE   # how long a GPU stays warm after the last job; new or old pipeline
+from server.limits import GPU_IDLE_SECONDS, PIPELINE, READER, READER_IDLE_SECONDS, READER_WAIT_SECONDS   # how long a GPU stays warm after the last job; new or old pipeline
 
 writer_image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -37,6 +38,13 @@ writer_image = (
                  "pillow", "pillow-heif", "matplotlib")
     .env({"HF_HOME": f"{MODELS}/hf", "TOKENIZERS_PARALLELISM": "false",
           "HANDWRITING_PIPELINE": PIPELINE})
+    .add_local_python_source("ml", "server")
+)
+
+page_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("torch", "torchvision", "transformers==4.57.1", "accelerate>=0.30", "pillow", "pillow-heif")
+    .env({"HF_HOME": f"{MODELS}/hf"})
     .add_local_python_source("ml", "server")
 )
 
@@ -59,7 +67,7 @@ api_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("fastapi[standard]", "httpx", "python-multipart", "pillow", "pillow-heif", "numpy",
                  "pdfplumber", "pypdfium2", "pypdf")
-    .env({"HANDWRITING_PIPELINE": PIPELINE})
+    .env({"HANDWRITING_PIPELINE": PIPELINE, "HANDWRITING_READER": READER})
     .add_local_python_source("ml", "server")
 )
 
@@ -121,11 +129,13 @@ class Writer:
         return True
 
     @modal.method()
-    def build_profile(self, job_id: str, uid: str, page_paths: list[str]) -> None:
+    def build_profile(self, job_id: str, uid: str, page_paths: list[str], reading: str | None = None) -> None:
+        """reading: the call in which PageReader reads the same photos, already running."""
         from server.worker import hand_job, profile_job
         data_vol.reload()
         if PIPELINE == "new":
-            hand_job(_saving_store(), job_id, uid, page_paths, Path(DATA), self.reader, self.fe)
+            wait = (lambda: modal.FunctionCall.from_id(reading).get(timeout=READER_WAIT_SECONDS)) if reading else None
+            hand_job(_saving_store(), job_id, uid, page_paths, Path(DATA), self.reader, self.fe, wait)
         else:
             profile_job(_saving_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
@@ -139,6 +149,33 @@ class Writer:
         else:
             generate_job(_saving_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
+
+
+@app.cls(image=page_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=10 * 60,
+         scaledown_window=READER_IDLE_SECONDS, max_containers=MAX_READERS)
+class PageReader:
+    @modal.enter()
+    def load(self):
+        import time
+        t0 = time.time()
+        try:
+            from ml.handwriting.read_page import PageReader as Qwen
+            self.qwen = Qwen()
+            models_vol.commit()
+        finally:                                          # a crash loop at startup still counts toward the budget
+            _store().add_gpu_seconds("page_reader", time.time() - t0, idle=False)
+
+    @modal.method()
+    def read(self, page_paths: list[str]) -> list[list[str]]:
+        """The written lines of every photo."""
+        import time
+        from server.worker import open_image
+        t0 = time.time()
+        try:
+            data_vol.reload()
+            return [self.qwen.read(open_image(p)) for p in page_paths]
+        finally:
+            _store().add_gpu_seconds("page_reader", time.time() - t0 + READER_IDLE_SECONDS, idle=False)
 
 
 @app.cls(image=reader_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=15 * 60,
@@ -183,7 +220,13 @@ class ModalBackend:
 
     def spawn(self, kind: str, job_id: str, uid: str, **kw) -> str:
         if kind == "profile":
-            call = Writer().build_profile.spawn(job_id, uid, kw["page_paths"])
+            reading = None
+            if PIPELINE == "new" and READER == "qwen":    # starts now, so that it is ready when the Writer needs it
+                try:
+                    reading = PageReader().read.spawn(kw["page_paths"]).object_id
+                except Exception as e:                    # the Writer can do without
+                    print(f"PageReader did not start: {e}")
+            call = Writer().build_profile.spawn(job_id, uid, kw["page_paths"], reading)
         elif kind == "generate":
             call = Writer().write_pdf.spawn(job_id, uid, kw["text"], kw["template"])
         elif kind == "choose":

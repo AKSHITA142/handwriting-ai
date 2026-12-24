@@ -10,6 +10,15 @@ PIPELINE = _os.environ.get("HANDWRITING_PIPELINE", "new")
 if PIPELINE not in ("new", "old"):
     raise ValueError(f"HANDWRITING_PIPELINE={PIPELINE}: use new or old")
 
+# ---- which model reads the words in the photos of someone's writing (new pipeline only) -------
+# "qwen" = Qwen3-VL reads the whole page, TrOCR is the backup; "trocr" = only TrOCR, one GPU less.
+# To go back:  HANDWRITING_READER=trocr modal deploy server/modal_app.py
+READER = _os.environ.get("HANDWRITING_READER", "qwen")
+if READER not in ("qwen", "trocr"):
+    raise ValueError(f"HANDWRITING_READER={READER}: use qwen or trocr")
+READER_WAIT_SECONDS = 180             # longest wait for Qwen3-VL after TrOCR is done; then TrOCR's words are used
+READER_IDLE_SECONDS = 20              # it is needed once per upload, so its GPU does not stay on for long
+
 # choosing a writing sample, when text is waiting to be written and nothing was chosen yet
 CHOOSE_SECONDS = 45                   # counted from when the samples are on the user's screen
 CHOOSE_GRACE = 30                     # extra time if they never appear there (page closed)

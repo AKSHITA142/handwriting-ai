@@ -117,14 +117,16 @@ def profile_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], d
     _run(store, job_id, body, "writer")
 
 
-def hand_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], data: Path, reader, fe) -> None:
+def hand_job(store: JobStore, job_id: str, uid: str, page_paths: list[str], data: Path, reader, fe,
+             read_pages: Callable[[], list[list[str]]] | None = None) -> None:
     """New pipeline: photos -> up to four writing samples, one of them recommended."""
     from ml.handwriting.learn import learn
 
     def body():
         out = user_dir(data, uid) / "profiles" / job_id
         hand = learn([open_image(p) for p in page_paths], fe, reader, out,
-                     progress=lambda f, m: store.progress(job_id, f, m), log=lambda m: print(f"[{job_id}] {m}"))
+                     progress=lambda f, m: store.progress(job_id, f, m), log=lambda m: print(f"[{job_id}] {m}"),
+                     read_pages=read_pages)
         names = list(hand["samples"])
         result = {
             "lines_found": hand["lines"], "good_lines": hand["lines"], "references": len(names), "missing_chars": "",

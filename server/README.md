@@ -2,6 +2,7 @@
 
 ```
 Next.js app ──HTTPS──> api (CPU, FastAPI) ──spawn──> Writer (T4: Eruku + TrOCR)   profile, PDF
+                          │                 ├──spawn──> PageReader (T4: Qwen3-VL)     words in the handwriting photos
                           │                 └──spawn──> Reader (T4: PaddleOCR-VL)  photos, scans
                           └── Volume handwriting-data (uploads, profiles, PDFs) + Dict handwriting-jobs (status)
 ```
@@ -40,6 +41,12 @@ HANDWRITING_PIPELINE=old modal deploy server/modal_app.py
 Each keeps its own handwriting profile, so users upload their writing once for each.
 With the new one the user chooses a writing sample. The 45 seconds to choose pass in a small CPU function
 (`wait_for_choice`), not on the GPU; afterwards the recommended sample is used, also if the page was closed.
+
+Qwen3-VL reads the words in the uploaded handwriting photos, with TrOCR as the backup. Only TrOCR, as before:
+
+```bash
+HANDWRITING_READER=trocr modal deploy server/modal_app.py
+```
 
 ## Local test (no GPU, no Modal)
 

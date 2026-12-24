@@ -13,6 +13,7 @@ from PIL import Image
 from ml.handwriting import ballpoint, choose
 from ml.handwriting.lines import SAMPLE_TEXT, case, pairs_to_try, tidy
 from ml.handwriting.photo import written_lines
+from ml.handwriting.read_page import better_words
 from ml.handwriting.writer import write
 
 SAMPLES = 4
@@ -31,8 +32,9 @@ def cases_of(pages: list[tuple[list[Image.Image], list[str]]]) -> list[tuple[Ima
 
 
 def learn(photos: list[Image.Image], fe, reader, folder: Path, progress: Callable[[float, str], None],
-          log=print) -> dict:
-    """ValueError, in words for the user, if the photos cannot be used."""
+          log=print, read_pages: Callable[[], list[list[str]]] | None = None) -> dict:
+    """read_pages: gives what Qwen3-VL read, the lines of every photo. Without it, or if it fails: TrOCR's words.
+    ValueError, in words for the user, if the photos cannot be used."""
     pages, blue = [], True
     for n, photo in enumerate(photos):
         progress(.05 + .35 * n / len(photos), f"Reading page {n + 1} of {len(photos)}")
@@ -44,6 +46,16 @@ def learn(photos: list[Image.Image], fe, reader, folder: Path, progress: Callabl
     if found < MIN_LINES:
         raise ValueError("We could not find enough handwriting in your photo. Take it from straight above, in good "
                          "light, with at least two full lines of writing in the picture.")
+    if read_pages:
+        progress(.4, "Checking the words")
+        try:
+            for n, page in enumerate(read_pages()):
+                lines, says = pages[n]
+                says, left = better_words(says, page)
+                pages[n] = lines, says
+                log(f"page {n + 1}, Qwen3-VL: {says}, by TrOCR only: {[i + 1 for i in left]}")
+        except Exception as e:                        # the samples can still be made
+            log(f"Qwen3-VL did not answer ({type(e).__name__}: {e}); TrOCR's words are used")
     cases, names, drawn = cases_of(pages), "ABCDEFGH", []
     for k, (given, says) in enumerate(cases):
         progress(.4 + .5 * k / len(cases), f"Writing sample {k + 1} of {len(cases)}")

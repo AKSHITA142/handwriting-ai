@@ -136,7 +136,7 @@ class JobStore:
         return usd
 
     def spend_this_month(self) -> float:
-        return sum(self.s.get(f"spend:{self._month()}:{w}") or 0.0 for w in ("writer", "reader"))
+        return sum(self.s.get(f"spend:{self._month()}:{w}") or 0.0 for w in ("writer", "reader", "page_reader"))
 
     def check_budget(self) -> None:
         if self.spend_this_month() >= limits.MONTHLY_GPU_BUDGET_USD:

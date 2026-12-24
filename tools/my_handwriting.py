@@ -4,7 +4,8 @@
 
     .venv/bin/modal run tools/my_handwriting.py::samples --photo photo.jpg --me debug_out/me
 
-   The photo's lines are read automatically into lines.txt. If a line is wrong there, correct it and run the
+   The photo's lines are read automatically into lines.txt: Qwen3-VL reads the whole page on Modal (its first run
+   downloads 9 GB there), TrOCR the lines Qwen has no words for. Only TrOCR, as before: --reader trocr. If a line is wrong there, correct it and run the
    same command again: Eruku copies better when it is told exactly what the lines say.
    To try other lines of the photo: --use "4+5,6+7"
 
@@ -30,9 +31,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import modal  # noqa: E402
 
-from server.modal_app import DATA, MODELS, data_vol, jobs_dict, models_vol, writer_image  # noqa: E402
+from server.modal_app import DATA, MODELS, data_vol, jobs_dict, models_vol, page_image, writer_image  # noqa: E402
 
 app = modal.App("handwriting-main")
+
+
+@app.function(image=page_image, gpu="T4", volumes={MODELS: models_vol}, timeout=15 * 60)
+def read_page_remote(photo) -> list[str]:
+    """The written lines of the whole photo, read by Qwen3-VL."""
+    from ml.handwriting.read_page import PageReader
+    from server.jobs import JobStore
+
+    t0 = time.time()
+    try:
+        reader = PageReader()
+        models_vol.commit()                          # keep the downloaded model for the next run
+        return reader.read(photo)
+    finally:
+        JobStore(jobs_dict).add_gpu_seconds("reader", time.time() - t0, idle=False)   # counts toward the cap
 
 
 @app.function(image=writer_image, gpu="T4", volumes={DATA: data_vol, MODELS: models_vol}, timeout=15 * 60)
@@ -77,8 +93,8 @@ def parse_pairs(use: str, count: int) -> list[tuple[int, ...]]:
     return pairs
 
 
-def read_lines(me: Path, lines: list) -> list[str]:
-    """lines.txt if it fits the photo (it may have been corrected by hand), else read by the reading model."""
+def read_lines(me: Path, lines: list, photo, by: str = "qwen") -> list[str]:
+    """lines.txt if it fits the photo (it may have been corrected by hand), else read by the reading models."""
     f = me / "lines.txt"
     if f.exists():
         says = [ln.strip() for ln in f.read_text().split("\n") if ln.strip()]
@@ -89,20 +105,33 @@ def read_lines(me: Path, lines: list) -> list[str]:
 
     reader = reading_model()
     says = [tidy(reader.read(im)) for im in lines]
+    if by == "qwen":
+        from ml.handwriting.read_page import better_words
+        try:
+            page = read_page_remote.remote(photo)
+        except Exception as e:                       # the samples can still be made, with TrOCR's words
+            print(f"Qwen3-VL could not read the photo ({type(e).__name__}: {e}); TrOCR's words are used")
+            page = []
+        says, left = better_words(says, page)
+        if page and left:
+            print("Read by TrOCR only, Qwen3-VL has no line like it: line", *[i + 1 for i in left])
     f.write_text("\n".join(says) + "\n")
     return says
 
 
 @app.local_entrypoint()
-def samples(photo: str, me: str, use: str = "", seed: int = 0):
+def samples(photo: str, me: str, use: str = "", seed: int = 0, reader: str = "qwen"):
     from ml.handwriting import choose
     from ml.handwriting.lines import SAMPLE_TEXT, case, pairs_to_try, sample_sheet
     from ml.handwriting.photo import load, written_lines
 
+    if reader not in ("qwen", "trocr"):
+        stop(f"--reader {reader}: choose qwen or trocr")
     folder, src = Path(me).expanduser(), Path(photo).expanduser()
     if not src.exists():
         stop(f"there is no photo {src}")
-    lines, blue = written_lines(load(src))
+    picture = load(src)
+    lines, blue = written_lines(picture)
     if not lines:
         stop("no handwriting found in the photo; take it from straight above, in good light")
     (folder / "lines").mkdir(parents=True, exist_ok=True)
@@ -111,7 +140,7 @@ def samples(photo: str, me: str, use: str = "", seed: int = 0):
     for i, im in enumerate(lines, 1):
         im.save(folder / "lines" / f"line_{i}.png")
     print(f"{len(lines)} lines found" + ("" if blue else " (no blue pen seen: ruled lines may stay in the picture)"))
-    says = read_lines(folder, lines)
+    says = read_lines(folder, lines, picture, reader)
     print("The photo says (correct lines.txt and run again if this is wrong):",
           *[f"{i}. {s}" for i, s in enumerate(says, 1)], sep="\n   ")
     if use:
