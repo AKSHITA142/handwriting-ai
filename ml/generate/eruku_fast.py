@@ -44,13 +44,13 @@ class FastEruku:
 
     # ---- style ----------------------------------------------------------------------------
     @torch.inference_mode()
-    def style_latents(self, img: Image.Image, sample: bool = True) -> torch.Tensor:
+    def style_latents(self, img: Image.Image, sample: bool = True, max_width: int = MAX_REF_WIDTH) -> torch.Tensor:
         """Reference image -> (1, L, 8) VAE latents, exactly like get_model_inputs()."""
         img = img.convert("RGB")
         w, h = img.size
         img = img.resize((max(64, round(w * ERUKU_H / h)), ERUKU_H), Image.LANCZOS)
-        if img.width > MAX_REF_WIDTH:
-            img = img.crop((0, 0, MAX_REF_WIDTH, ERUKU_H))
+        if img.width > max_width:
+            img = img.crop((0, 0, max_width, ERUKU_H))
         x = T.ToTensor()(img).to(self.dev)[None]
         dist = self.m.vae.encode(self.m.normalize(x).float()).latent_dist
         z = dist.sample() if sample else dist.mode()                  # (1, 1, 8, W/8)

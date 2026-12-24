@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 import textwrap
 
 import cv2
@@ -94,6 +95,17 @@ def join_lines(imgs: list[Image.Image], gap: float = 24.0) -> Image.Image:
         out.paste(p, (x, 0))
         x += p.width + round(gap * h / 64)
     return out
+
+
+def tidy(read: str) -> str:
+    """What the reading model read, without the spaces it puts before a comma or full stop."""
+    return re.sub(r"\s+([.,;:!?)])", r"\1", read) or "?"
+
+
+def case(lines: list[Image.Image], says: list[str], pair) -> tuple[Image.Image, str]:
+    """The lines of the photo Eruku copies, as one picture, and what they say."""
+    given = join_lines([lines[i] for i in pair]).convert("RGB") if len(pair) > 1 else lines[pair[0]]
+    return given, " ".join(says[i] for i in pair)
 
 
 def stack(imgs: list[Image.Image], gap: int = 14) -> bytes:

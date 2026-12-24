@@ -14,11 +14,12 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
-from ml.handwriting import soft_pen  # noqa: E402
-from ml.handwriting.lines import WIDTH, drop_specks, pairs_to_try, sample_sheet, text_lines  # noqa: E402
+from ml.handwriting import choose, soft_pen  # noqa: E402
+from ml.handwriting.lines import SAMPLE_TEXT, WIDTH, drop_specks, pairs_to_try, sample_sheet, text_lines  # noqa: E402
 from ml.handwriting.page import Placed, fill_rows, flow_pages, make_pages  # noqa: E402
 from ml.handwriting.photo import clean_photo, written_lines  # noqa: E402
-from tools.my_handwriting import failed, halves, parse_pairs, side_by_side  # noqa: E402
+from ml.handwriting.writer import failed, halves, side_by_side  # noqa: E402
+from tools.my_handwriting import parse_pairs  # noqa: E402
 
 TEXT = ("The quick brown fox jumps over the lazy dog today. Pack my box with 5 dozen liquor jugs, before!\n\n"
         "My exam is on 12/03/2026 at 4:58 PM. In room 79, writing every letter clearly matters a lot.")
@@ -188,6 +189,35 @@ def test_soft_pen():
         check("stuck tracing is stopped", time.monotonic() - t0 < 10)
 
 
+def test_choose():
+    class Reader:
+        """Reads everything right, except in pale pictures, and is less sure of pale words."""
+
+        def read(self, im):
+            g = np.array(im.convert("L"))
+            return "The quick for" if g.min() > 100 else " ".join(SAMPLE_TEXT)
+
+        def surprise(self, images, texts):
+            return np.array([np.array(im.convert("L")).min() / 50 for im in images])
+
+    def torn(im):
+        g = np.array(im.convert("L"))
+        g[::5] = 255
+        return Image.fromarray(g)
+
+    clean, pale = [drawn(t) for t in SAMPLE_TEXT], [drawn(t, ink=150) for t in SAMPLE_TEXT]
+    white = [Image.new("RGB", (400, 64), "white")] * 2
+    broken = [torn(im) for im in clean]
+    top, scores = choose.best([white, pale, broken, clean], Reader())
+    check("the clean sample is recommended", top == 3, str([s.total for s in scores]))
+    check("an empty sample is the worst", max(range(4), key=lambda i: scores[i].total) == 0)
+    check("broken letters count", scores[2].broken > scores[3].broken)
+    line, stain = Image.new("L", (1500, 110), 255), Image.new("L", (1100, 200), 255)
+    says = ["may the saddest day of your future be no", "worse than the happiest day of your past."]
+    check("a stain in the photo is not a line", choose.written([stain, line, line], ["1907", *says]) == [1, 2])
+    check("real lines are all used", choose.written([line, line], says) == [0, 1])
+
+
 def test_whole():
     paras = text_lines(TEXT)
     pages, rows = make_pages([drawn(t) for p in paras for t in p], paras, FakeReader())
@@ -211,6 +241,7 @@ if __name__ == "__main__":
     test_samples()
     test_flow()
     test_soft_pen()
+    test_choose()
     test_whole()
     print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")
     sys.exit(bool(FAILED))

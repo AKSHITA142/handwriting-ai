@@ -7,6 +7,10 @@
     GET  /jobs/{id}/pdf                           -> the PDF
     GET  /me                                      -> profile summary + running job
     GET  /me/profile/sample.png                   -> sample line in the user's handwriting
+    GET  /me/profile/samples/{A}.png              -> one of the writing samples to choose from
+    POST /me/profile/pick     {sample}            -> use this sample from now on
+    POST /jobs/{id}/seen                          -> the samples are on the screen: the time to choose starts
+    POST /jobs/{id}/choose    {sample}            -> write with this sample, now
     POST /warmup                                  -> start a GPU early (no job)
     GET  /me/pages                                -> the user's own blank notebook pages
     POST /me/pages       (1 photo of a blank page)-> analysed now (CPU): ruled lines + margin found
@@ -30,7 +34,7 @@ from pydantic import BaseModel
 from server import alerts, limits
 from server.auth import AuthError, user_from_header
 from server.jobs import JobStore, LimitError
-from server.worker import current_profile_dir, extraction_result, open_image, user_dir
+from server.worker import current_profile_dir, extraction_result, open_image, pick, picked, user_dir
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".bmp", ".tif", ".tiff"}
 
@@ -52,9 +56,13 @@ class GenerateIn(BaseModel):
     template: str = "ruled"
 
 
+class SampleIn(BaseModel):
+    sample: str
+
+
 def create_app(backend: Backend, store: JobStore) -> FastAPI:
     app = FastAPI(title="Handwriting API", version="1.0")
-    store.on_stale = lambda job: job.get("call_id") and backend.cancel(job["call_id"])
+    store.on_stale = lambda job: store.call_of(job) and backend.cancel(store.call_of(job))
     origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
                        allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
@@ -69,7 +77,8 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         alerts.check(store)                  # emails the owner at 50% / 80% / 100% of the budget
         return store.spend_this_month() < limits.MONTHLY_GPU_BUDGET_USD
 
-    def gpu_job(uid: str, kind: str, spawn_kw: dict, usage_kind: str | None = None) -> dict:
+    def gpu_job(uid: str, kind: str, spawn_kw: dict, call: str | None = None, **fields) -> dict:
+        """call: the work to start, if it is not called like the kind of job; fields: of the new job."""
         alerts.check(store)
         if store.active(uid):
             raise HTTPException(409, "You already have a job running. Please wait for it to finish.")
@@ -78,14 +87,14 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         except LimitError as e:
             raise HTTPException(503, str(e))
         try:
-            store.take(uid, usage_kind or kind)
+            store.take(uid, kind)
         except LimitError as e:
             raise HTTPException(429, str(e))
-        job = store.create(uid, kind)
+        job = store.create(uid, kind, **fields)
         store.set_active(uid, job["id"])
         backend.after_write()
         try:
-            call_id = backend.spawn(kind, job["id"], uid=uid, **spawn_kw)
+            call_id = backend.spawn(call or kind, job["id"], uid=uid, **spawn_kw)
         except Exception:
             store.fail(job["id"], "Could not start the job. Please try again.")
             raise HTTPException(503, "Could not start the job. Please try again.")
@@ -137,6 +146,9 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         backend.before_read()
         pdir = current_profile_dir(backend.data, uid)
         summary = json.loads((pdir / "summary.json").read_text()) if pdir and (pdir / "summary.json").exists() else None
+        if summary and limits.PIPELINE == "new":
+            chosen = picked(pdir) or {}
+            summary |= {"pick": chosen.get("sample"), "picked_by": chosen.get("by")}
         active = store.active(uid)
         return {"user": uid, "profile": summary, "active_job": store.public(active) if active else None,
                 "gpu_available": gpu_available(),
@@ -163,9 +175,57 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
     def profile_sample(uid: str = Depends(current_user)):
         backend.before_read()
         pdir = current_profile_dir(backend.data, uid)
+        if pdir and limits.PIPELINE == "new":
+            name = (picked(pdir) or {}).get("sample") or json.loads((pdir / "hand.json").read_text())["recommended"]
+            return FileResponse(pdir / "samples" / f"{name}.png", media_type="image/png")
         if not pdir or not (pdir / "sample.png").exists():
             raise HTTPException(404, "No handwriting profile yet.")
         return FileResponse(pdir / "sample.png", media_type="image/png")
+
+    # ---- the writing samples to choose from (new pipeline) -----------------------------------
+    def sample_dir(uid: str, name: str) -> Path:
+        """The profile this sample belongs to."""
+        backend.before_read()
+        pdir = current_profile_dir(backend.data, uid)
+        if limits.PIPELINE != "new" or not pdir or name not in json.loads((pdir / "hand.json").read_text())["samples"]:
+            raise HTTPException(404, "There is no such writing sample.")
+        return pdir
+
+    @app.get("/me/profile/samples/{name}.png")
+    def one_sample(name: str, uid: str = Depends(current_user)):
+        return FileResponse(sample_dir(uid, name) / "samples" / f"{name}.png", media_type="image/png")
+
+    @app.post("/me/profile/pick")
+    def pick_sample(body: SampleIn, uid: str = Depends(current_user)):
+        pdir = sample_dir(uid, body.sample)
+        if store.active(uid):
+            raise HTTPException(409, "Please wait until your running job is finished.")
+        pick(pdir, body.sample, "user")
+        backend.after_write()
+        return {"ok": True}
+
+    def choosing_job(job_id: str, uid: str) -> dict:
+        job = store.get(job_id) if re.fullmatch(r"[0-9a-f]{16}", job_id) else None
+        if not job or job["user"] != uid:
+            raise HTTPException(404, "Job not found.")
+        return job
+
+    @app.post("/jobs/{job_id}/seen")
+    def samples_seen(job_id: str, uid: str = Depends(current_user)):
+        job = choosing_job(job_id, uid)
+        if job["status"] == "choosing":
+            store.samples_seen(job_id)
+        return store.public(job)
+
+    @app.post("/jobs/{job_id}/choose")
+    def choose_sample(job_id: str, body: SampleIn, uid: str = Depends(current_user)):
+        job, pdir = choosing_job(job_id, uid), sample_dir(uid, body.sample)
+        if job["status"] != "choosing":
+            raise HTTPException(409, "Writing has already started. You can change the writing sample afterwards.")
+        store.choose(job_id, body.sample)
+        pick(pdir, body.sample, "user")
+        backend.after_write()
+        return store.public(job)
 
     # ---- the user's own blank notebook pages -------------------------------------------------
     def pages_dir(uid: str) -> Path:
@@ -295,9 +355,16 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
                 raise HTTPException(400, "That notebook page no longer exists. Choose another page.")
         elif body.template not in limits.TEMPLATES:
             raise HTTPException(400, f"Unknown template. Use one of: {', '.join(limits.TEMPLATES)}.")
-        if current_profile_dir(backend.data, uid) is None:
+        pdir = current_profile_dir(backend.data, uid)
+        if pdir is None:
             raise HTTPException(400, "Please upload your handwriting pages first.")
-        return gpu_job(uid, "generate", {"text": text, "template": body.template})
+        work = {"text": text, "template": body.template}
+        if limits.PIPELINE == "old" or picked(pdir):
+            return gpu_job(uid, "generate", work)
+        if len(json.loads((pdir / "hand.json").read_text())["samples"]) == 1:      # nothing to choose from
+            return gpu_job(uid, "generate", work)
+        return gpu_job(uid, "generate", work, call="choose", status="choosing",
+                       message="Choose the writing you like best")
 
     @app.get("/jobs/{job_id}")
     def job_status(job_id: str, uid: str = Depends(current_user)):
@@ -306,10 +373,10 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         job = store.get(job_id)
         if not job or job["user"] != uid:
             raise HTTPException(404, "Job not found.")
-        if job["status"] in ("queued", "running") and job.get("call_id"):
+        if job["status"] in ("queued", "choosing", "running") and store.call_of(job):
             if store.give_up_if_stale(job):                        # e.g. the GPU worker keeps crashing at startup
                 return store.public(store.get(job_id))
-            state, msg = backend.call_state(job["call_id"])
+            state, msg = backend.call_state(store.call_of(job))
             if state == "failed":                                  # container crashed / timed out
                 store.fail(job_id, "The job stopped unexpectedly. Please try again.")
                 job = store.get(job_id)

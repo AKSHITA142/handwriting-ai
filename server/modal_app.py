@@ -27,7 +27,7 @@ secrets = [modal.Secret.from_name("handwriting-secrets")]
 # Cost control: one container of each GPU worker. Extra jobs wait in Modal's queue (the app shows
 # "Waiting for a free GPU"). Raise when there are more users and credit.
 MAX_WRITERS, MAX_READERS = 1, 1
-from server.limits import GPU_IDLE_SECONDS   # keep a GPU warm this long after the last job (also used by the budget)
+from server.limits import GPU_IDLE_SECONDS, PIPELINE   # how long a GPU stays warm after the last job; new or old pipeline
 
 writer_image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -35,7 +35,8 @@ writer_image = (
     .pip_install("torch", "torchvision", "transformers==4.46.3", "diffusers==0.31.0", "huggingface_hub==0.34.3",
                  "einops>=0.7.0", "accelerate>=0.30", "sentencepiece", "opencv-python-headless", "numpy",
                  "pillow", "pillow-heif", "matplotlib")
-    .env({"HF_HOME": f"{MODELS}/hf", "TOKENIZERS_PARALLELISM": "false"})
+    .env({"HF_HOME": f"{MODELS}/hf", "TOKENIZERS_PARALLELISM": "false",
+          "HANDWRITING_PIPELINE": PIPELINE})
     .add_local_python_source("ml", "server")
 )
 
@@ -58,6 +59,7 @@ api_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("fastapi[standard]", "httpx", "python-multipart", "pillow", "pillow-heif", "numpy",
                  "pdfplumber", "pypdfium2", "pypdf")
+    .env({"HANDWRITING_PIPELINE": PIPELINE})
     .add_local_python_source("ml", "server")
 )
 
@@ -81,15 +83,24 @@ class Writer:
 
     def _load(self):
         import torch
-        from transformers import AutoModel, TrOCRProcessor, VisionEncoderDecoderModel
+        from transformers import AutoModel
         from ml.generate.eruku_fast import FastEruku
 
         self.torch = torch
-        self.proc = TrOCRProcessor.from_pretrained("microsoft/trocr-large-handwritten")
-        self.trocr = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-large-handwritten").to("cuda").eval()
+        self.reader = None
+        if PIPELINE == "new":                             # the same model, also asked how sure it is of a word
+            from ml.handwriting.trace import WordReader
+            self.reader = WordReader()
+        else:
+            self._load_old_reader()
         eruku = AutoModel.from_pretrained("blowing-up-groundhogs/eruku", trust_remote_code=True).to("cuda").eval()
         self.fe = FastEruku(eruku, fp16=False)            # Day 3: fp16 is slower on T4
         models_vol.commit()                               # keep downloaded weights for the next cold start
+
+    def _load_old_reader(self):
+        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+        self.proc = TrOCRProcessor.from_pretrained("microsoft/trocr-large-handwritten")
+        self.trocr = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-large-handwritten").to("cuda").eval()
 
     def read_line(self, img):
         with self.torch.inference_mode():
@@ -104,16 +115,22 @@ class Writer:
 
     @modal.method()
     def build_profile(self, job_id: str, uid: str, page_paths: list[str]) -> None:
-        from server.worker import profile_job
+        from server.worker import hand_job, profile_job
         data_vol.reload()
-        profile_job(_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
+        if PIPELINE == "new":
+            hand_job(_store(), job_id, uid, page_paths, Path(DATA), self.reader, self.fe)
+        else:
+            profile_job(_store(), job_id, uid, page_paths, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
 
     @modal.method()
-    def write_pdf(self, job_id: str, uid: str, text: str, template: str) -> None:
-        from server.worker import generate_job
+    def write_pdf(self, job_id: str, uid: str, text: str, template: str, sample: str | None = None) -> None:
+        from server.worker import generate_job, write_job
         data_vol.reload()
-        generate_job(_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
+        if PIPELINE == "new":
+            write_job(_store(), job_id, uid, text, template, sample, Path(DATA), self.fe)
+        else:
+            generate_job(_store(), job_id, uid, text, template, Path(DATA), self.read_line, self.fe)
         data_vol.commit()
 
 
@@ -138,6 +155,13 @@ class Reader:
         ocr_job(_store(), job_id, path, self.pipe)
 
 
+@app.function(image=api_image, timeout=300)
+def wait_for_choice(job_id: str, uid: str, text: str, template: str) -> None:
+    """The seconds a user has to choose a writing sample pass here, not on a GPU."""
+    from server.worker import choose_job
+    choose_job(_store(), job_id, lambda sample: Writer().write_pdf.spawn(job_id, uid, text, template, sample).object_id)
+
+
 class ModalBackend:
     data = Path(DATA)
 
@@ -155,6 +179,8 @@ class ModalBackend:
             call = Writer().build_profile.spawn(job_id, uid, kw["page_paths"])
         elif kind == "generate":
             call = Writer().write_pdf.spawn(job_id, uid, kw["text"], kw["template"])
+        elif kind == "choose":
+            call = wait_for_choice.spawn(job_id, uid, kw["text"], kw["template"])
         elif kind == "ocr":
             call = Reader().ocr.spawn(job_id, kw["path"])
         elif kind == "warm":

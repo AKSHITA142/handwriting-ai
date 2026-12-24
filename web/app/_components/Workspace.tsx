@@ -5,11 +5,12 @@ import { api, ApiError, Extraction, Job, Me, postJson, saveBlob, waitForJob } fr
 import { TEMPLATE_NAMES } from "@/lib/config";
 import PagePicker from "./PagePicker";
 import Progress, { track, Tracked } from "./Progress";
+import SamplePicker from "./SamplePicker";
 
 const MAX_UPLOAD_MB = 15;
 const PHOTO_ACCEPT = "image/*,.heic,.heif";
 const CONTENT_ACCEPT = ".pdf,.txt,.md,image/*,.heic,.heif";
-const SECONDS_PER_LINE = 1.6;          // measured on Modal T4 (Day 5: 8 lines in 12 s, plus page assembly)
+const SECONDS_PER_LINE = 1.9;          // measured on Modal T4 with the new pipeline (15 lines of 42 letters in 21 s)
 const CHARS_PER_LINE = 55;
 
 function describeSkipped(skipped: Record<string, number>): string {
@@ -37,6 +38,8 @@ export default function Workspace({ token }: { token: string }) {
   const [pages, setPages] = useState<File[]>([]);
   const [profileError, setProfileError] = useState("");
   const [replacing, setReplacing] = useState(false);
+  const [changing, setChanging] = useState(false);            // choosing another writing sample
+  const [clicked, setClicked] = useState("");                 // the sample just clicked, until the server knows
 
   const [tab, setTab] = useState<"type" | "upload">("type");
   const [text, setText] = useState("");
@@ -47,7 +50,7 @@ export default function Workspace({ token }: { token: string }) {
 
   const [template, setTemplate] = useState("ruled");
   const [genError, setGenError] = useState("");
-  const [pdfJob, setPdfJob] = useState<{ id: string; pages: number; seconds: number } | null>(null);
+  const [pdfJob, setPdfJob] = useState<{ id: string; pages: number; seconds: number; sample: string } | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const unmounted = useRef(false);
@@ -95,11 +98,19 @@ export default function Workspace({ token }: { token: string }) {
     if (done.kind === "profile") {
       setPages([]);
       setReplacing(false);
+      setChanging(false);
+      setPdfJob(null);
       await loadMe();
     } else if (done.kind === "ocr") {
       applyExtraction(done.result as unknown as Extraction);
     } else if (done.kind === "generate") {
-      setPdfJob({ id: done.id, pages: Number(done.result?.pages || 0), seconds: Number(done.result?.seconds || 0) });
+      setPdfJob({
+        id: done.id,
+        pages: Number(done.result?.pages || 0),
+        seconds: Number(done.result?.seconds || 0),
+        sample: String(done.result?.sample || ""),
+      });
+      if (done.result?.sample) await loadMe();       // the sample is saved now, also when the time ran out
     }
   }
   const finishRef = useRef(finishJob);
@@ -161,6 +172,20 @@ export default function Workspace({ token }: { token: string }) {
     setPages((prev) => [...prev, ...files.filter((f) => !prev.some((p) => p.name === f.name && p.size === f.size))]);
   }
 
+  async function changeSample(name: string) {
+    setProfileError("");
+    setClicked(name);
+    try {
+      await postJson(token, "/me/profile/pick", { sample: name });
+      await loadMe();
+      setChanging(false);
+    } catch (e) {
+      setProfileError((e as Error).message);
+    } finally {
+      setClicked("");
+    }
+  }
+
   async function uploadProfile() {
     if (!me) return;
     const [min, max] = me.limits.profile_pages;
@@ -202,6 +227,25 @@ export default function Workspace({ token }: { token: string }) {
   }
 
   // ---- 4. write ------------------------------------------------------------------------------
+  const choosingId = job?.status === "choosing" ? job.id : "";
+
+  const samplesShown = useCallback(() => {
+    if (choosingId) postJson(token, `/jobs/${choosingId}/seen`, {}).catch(() => {});      // the server waits a little longer without it
+  }, [token, choosingId]);
+
+  async function chooseAndWrite(name: string) {
+    setGenError("");
+    setClicked(name);
+    try {
+      await postJson(token, `/jobs/${choosingId}/choose`, { sample: name });
+      await loadMe();
+    } catch (e) {
+      setGenError((e as Error).message);
+    } finally {
+      setClicked("");
+    }
+  }
+
   async function generate() {
     setGenError("");
     setPdfJob(null);
@@ -248,6 +292,11 @@ export default function Workspace({ token }: { token: string }) {
   const [minPages, maxPages] = me.limits.profile_pages;
   const pageName = template.startsWith("custom:") ? "your own page" : TEMPLATE_NAMES[template] || template;
   const showUploader = !profile || replacing;
+  const samples = profile?.samples || [];
+  const several = samples.length > 1;
+  const choosing = job?.status === "choosing";
+  const picking = several && !replacing && !choosing && (changing || !profile?.pick);
+  const inUse = profile?.pick || profile?.recommended;
 
   return (
     <div className="wrap">
@@ -258,11 +307,32 @@ export default function Workspace({ token }: { token: string }) {
           <h2>Your handwriting</h2>
           {profile && !replacing && (
             <button className="right" disabled={busy} onClick={() => setReplacing(true)}>
-              Replace
+              {profile.samples ? "New handwriting" : "Replace"}
             </button>
           )}
         </div>
-        {profile && (
+        {profile && picking && !(job?.kind === "generate") && (
+          <>
+            <p className="muted">
+              We wrote the same two lines in {samples.length} ways, all copied from your handwriting. Which one looks
+              most like yours?
+            </p>
+            <SamplePicker
+              token={token}
+              samples={samples}
+              recommended={profile.recommended || ""}
+              picked={clicked || profile.pick || null}
+              disabled={busy || clicked !== ""}
+              onPick={changeSample}
+            />
+            {changing && (
+              <button className="link" style={{ alignSelf: "flex-start" }} onClick={() => setChanging(false)}>
+                keep sample {profile.pick}
+              </button>
+            )}
+          </>
+        )}
+        {profile && !picking && (
           <div className="row" style={{ alignItems: "flex-start" }}>
             {sampleUrl && (
               // eslint-disable-next-line @next/next/no-img-element
@@ -270,7 +340,15 @@ export default function Workspace({ token }: { token: string }) {
             )}
             <div className="chips">
               <span className="chip">{profile.good_lines} clear lines learned</span>
-              <span className="chip">{profile.references} style samples</span>
+              {!profile.samples && <span className="chip">{profile.references} style samples</span>}
+              {several && !choosing && (
+                <>
+                  <span className="chip">Sample {inUse} in use</span>
+                  <button className="link small" disabled={busy} onClick={() => setChanging(true)}>
+                    change
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -283,7 +361,8 @@ export default function Workspace({ token }: { token: string }) {
           <>
             <p className="muted">
               Upload {minPages}–{maxPages} photos of notebook pages <b>you wrote by hand</b>: good light, from straight
-              above, the whole page in the picture. Pages with numbers and many different letters work best.
+              above, the whole page in the picture.{" "}
+              {minPages === 1 ? "Blue pen and long, full lines work best." : "Pages with numbers and many different letters work best."}
             </p>
             <div className="row">
               <label className={`button ${busy ? "disabled" : ""}`}>
@@ -424,12 +503,23 @@ export default function Workspace({ token }: { token: string }) {
       </div>
 
       {/* ---------------- 4. write ---------------- */}
-      <section className={`card ${profile && text.trim() ? "" : "dim"}`}>
+      <section className={`card ${profile && (text.trim() || pdfJob || job?.kind === "generate") ? "" : "dim"}`}>
         <div className="card-head">
           <span className={`step ${pdfJob ? "done" : ""}`}>{pdfJob ? "✓" : "4"}</span>
           <h2>Get your handwritten PDF</h2>
         </div>
-        {job?.kind === "generate" ? (
+        {choosing && profile ? (
+          <SamplePicker
+            token={token}
+            samples={samples}
+            recommended={profile.recommended || ""}
+            picked={clicked || null}
+            secondsLeft={job.seconds_left}
+            disabled={clicked !== ""}
+            onPick={chooseAndWrite}
+            onShown={samplesShown}
+          />
+        ) : job?.kind === "generate" ? (
           <Progress job={job} />
         ) : pdfJob ? (
           <div className="result">
@@ -441,6 +531,7 @@ export default function Workspace({ token }: { token: string }) {
               <br />
               <span className="small muted">
                 {pdfJob.pages} page{pdfJob.pages === 1 ? "" : "s"} on {pageName}
+                {pdfJob.sample && several ? ` · sample ${pdfJob.sample}` : ""}
                 {pdfJob.seconds ? ` · written in ${Math.round(pdfJob.seconds)} s` : ""}
               </span>
             </span>

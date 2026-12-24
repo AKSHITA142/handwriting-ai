@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import io
 import random
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -163,8 +163,24 @@ def _whole_marks(raw: np.ndarray, clean: np.ndarray, text: str) -> np.ndarray:
     return np.where(whole, raw, clean).astype(np.uint8)
 
 
-def _words(rgb: np.ndarray, image: Image.Image, text: str) -> list[Placed]:
-    """One blue line -> its words. Marks Eruku left at the ends of the line are not taken along."""
+def _likely_cuts(line: np.ndarray, text: str) -> list[int]:
+    """x between the words when the gaps cannot be told apart: where each space should be, at the palest column near."""
+    ink = (255 - line.astype(int)).sum(0)
+    xs = np.flatnonzero((line < 200).any(0))
+    if not len(xs):
+        raise ValueError(f"nothing written in: {text}")
+    cuts, at, step = [0], 0, (xs[-1] - xs[0]) / len(text)
+    for w in text.split()[:-1]:
+        at += len(w) + 1
+        x = int(xs[0] + step * (at - .5))
+        a = max(cuts[-1] + 1, x - 10)
+        cuts.append(a + int(np.argmin(ink[a:max(a + 1, x + 11)])))
+    return [*cuts, line.shape[1]]
+
+
+def _words(rgb: np.ndarray, image: Image.Image, text: str, guess: bool = False) -> list[Placed]:
+    """One blue line -> its words. Marks Eruku left at the ends of the line are not taken along.
+    guess: a line whose words touch each other is cut where the spaces should be, not refused."""
     raw = np.full((H, image.width + 2 * PAD), 255, np.uint8)
     a = np.array(image.convert("L"))[:H]
     raw[:len(a), PAD:PAD + a.shape[1]] = a
@@ -172,7 +188,12 @@ def _words(rgb: np.ndarray, image: Image.Image, text: str) -> list[Placed]:
     ink = np.zeros(raw.shape, np.float32)
     ink[:len(a), PAD:PAD + a.shape[1]] = np.clip((255 - rgb[:len(a), :a.shape[1], 0].astype(np.float32)) / DARKEST, 0, 1)
     ink[raw != clean] = 0
-    cuts = word_cuts(clean, text)
+    try:
+        cuts = word_cuts(clean, text)
+    except ValueError:
+        if not guess:
+            raise
+        cuts = _likely_cuts(clean, text)
     big = np.clip(cv2.resize(ink, None, fx=S, fy=S, interpolation=cv2.INTER_CUBIC), 0, 1)
     if not (big > .3).any():
         raise ValueError(f"nothing written in: {text}")
@@ -183,44 +204,67 @@ def _words(rgb: np.ndarray, image: Image.Image, text: str) -> list[Placed]:
     return out
 
 
-def flow_pages(paragraphs: list[list[Placed]], seed: int = 7) -> tuple[list[Image.Image], list[str]]:
-    """page.flow_pages on ruled paper, in INK instead of the blue of the tracing pipeline."""
-    t = replace(compose.TEMPLATES["ruled"], ink=INK)
-    r, rng, scale = compose.RENDER, random.Random(seed), SIZE / S
-    x0 = t.margin_x + 12
-    width = compose.A4[0] - x0 - PAPER_END
-    per_page = (compose.A4[1] - t.top - t.bottom) // t.rule_gap + 1
-    rows: list[list[Placed] | None] = []
-    for p in paragraphs:
-        rows += [*fill_rows(p, int(width / scale / 1.02)), None]
-    pages, written, n = [], [], per_page
-    for row in rows[:-1]:
-        if n >= per_page:
+@dataclass
+class Layout:
+    """How one part of the text sits on the page. The default is a normal paragraph."""
+    heading: bool = False       # in the middle of the line
+    marker: int = 0             # 1: the first word is a bullet or number, and the next lines start after it
+    space: bool = True          # an empty line before it
+
+
+def flow_pages(paragraphs: list[list[Placed]], seed: int = 7, template: str | compose.Template = "ruled",
+               layout: list[Layout] | None = None) -> tuple[list[Image.Image], list[str]]:
+    """Word by word on to the paper, in INK. The letters are as big as the ruling asks for."""
+    t = replace(compose.TEMPLATES[template] if isinstance(template, str) else template, ink=INK)
+    r, rng = compose.RENDER, random.Random(seed)
+    scale = SIZE / S * min(1.3, max(.7, t.rule_gap / compose.TEMPLATES["ruled"].rule_gap))
+    x0 = t.margin_x + 12 if t.margin_line else t.margin_x
+    width = compose.A4[0] - x0 - (t.right if t.background is not None else PAPER_END)
+    room = int(width / scale / 1.02)
+    ys = t.rows or range(t.top, compose.A4[1] - t.bottom + 1, t.rule_gap)
+    rows: list[tuple[list[Placed], int, bool] | None] = []      # words, how far to the right, in the middle
+    for p, how in zip(paragraphs, layout or [Layout()] * len(paragraphs), strict=True):
+        if rows and how.space:
+            rows.append(None)
+        hang = p[0].strip.shape[1] + p[0].gap if how.marker and len(p) > 1 else 0
+        lines = fill_rows(p[1:] if hang else p, room - hang)
+        rows += [([p[0], *w] if hang and not k else w, hang if k else 0, how.heading) for k, w in enumerate(lines)]
+    pages, written, n = [], [], len(ys)
+    for row in rows:
+        if n >= len(ys):
             pages.append(compose._blank_page(t, r))
             n = 0
             if row is None:                                      # no empty line at the top of a page
                 continue
         if row is not None:
+            words, right, middle = row
             parts = []
-            for w in row:
+            for w in words:
                 parts += [w.strip, np.full((ROOM, w.gap), 255, np.uint8)]
-            _put(pages[-1], np.concatenate(parts[:-1], 1), x0 + rng.randint(-3, 3), t.top + n * t.rule_gap, scale,
-                 width, t, rng, r)
-        written.append(" ".join(w.text for w in row) if row else "")
+            strip = np.concatenate(parts[:-1], 1)
+            right = max(0, (width - strip.shape[1] * scale) / 2) if middle else right * scale
+            _put(pages[-1], strip, x0 + right + rng.randint(-3, 3), ys[n], scale, width - right, t, rng, r)
+        written.append(" ".join(w.text for w in row[0]) if row else "")
         n += 1
     return pages, written
 
 
-def make_pages(images: list[Image.Image], paragraphs: list[list[str]]) -> tuple[list[Image.Image], list[str], np.ndarray]:
-    """Pages, the text of every page line, and the blue sheet. No word may get lost."""
-    texts = [t for p in paragraphs for t in p]
+def blue_words(images: list[Image.Image], texts: list[str], guess: bool = False) -> tuple[list[list[Placed]], np.ndarray]:
+    """Eruku's lines -> the words of every line in blue ballpoint, and the blue sheet."""
     if len(images) != len(texts):
         raise ValueError(f"{len(images)} pictures for {len(texts)} lines of text")
     images = thinner(images)
     blue, lines, y = blue_sheet(images), [], 0
     for im, t in zip(images, texts):
-        lines.append(_words(blue[y:y + im.height], im, t))
+        lines.append(_words(blue[y:y + im.height], im, t, guess))
         y += im.height + GAP
+    return lines, blue
+
+
+def make_pages(images: list[Image.Image], paragraphs: list[list[str]]) -> tuple[list[Image.Image], list[str], np.ndarray]:
+    """Pages, the text of every page line, and the blue sheet. No word may get lost."""
+    texts = [t for p in paragraphs for t in p]
+    lines, blue = blue_words(images, texts)
     paras, k = [], 0
     for p in paragraphs:
         paras.append([w for line in lines[k:k + len(p)] for w in line])

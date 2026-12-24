@@ -3,12 +3,17 @@ import { API_URL } from "./config";
 export type Job = {
   id: string;
   kind: "profile" | "generate" | "ocr";
-  status: "queued" | "running" | "done" | "failed";
+  status: "queued" | "choosing" | "running" | "done" | "failed";
   progress: number;
   message: string;
   result: Record<string, unknown> | null;
   error: string | null;
+  /** While choosing a writing sample: time until the server uses the recommended one. */
+  seconds_left?: number;
 };
+
+/** One way our writer can copy this person's handwriting. */
+export type Sample = { name: string; url: string };
 
 export type Extraction = {
   text: string;
@@ -25,6 +30,11 @@ export type Profile = {
   references: number;
   missing_chars: string;
   warnings: string[];
+  // only from the new pipeline
+  samples?: Sample[];
+  recommended?: string;
+  pick?: string | null;
+  picked_by?: "user" | "timer" | null;
 };
 
 export type Me = {

@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, ".")
 os.environ["DEV_KEY"] = "testkey-local-0123456789abcd"
+os.environ["HANDWRITING_PIPELINE"] = "old"        # the new one: tools/test_api_new.py
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 
 from fastapi.testclient import TestClient

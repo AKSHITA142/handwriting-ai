@@ -8,7 +8,8 @@ export type Tracked = Job & { firstRun?: { t: number; p: number }; lastAt: numbe
 
 export function track(prev: Tracked | null, job: Job): Tracked {
   const now = Date.now();
-  const same = prev && prev.id === job.id;
+  // the time spent choosing a sample is not working time
+  const same = prev && prev.id === job.id && (prev.status !== "choosing" || job.status === "choosing");
   const firstRun =
     same && prev.firstRun ? prev.firstRun : job.status === "running" ? { t: now, p: job.progress || 0 } : undefined;
   return { ...job, firstRun, lastAt: now, startedAt: same ? prev.startedAt : now };

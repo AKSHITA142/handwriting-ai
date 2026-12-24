@@ -610,6 +610,72 @@ label {
   line-height: 1;
 }
 
+/* ---------- choosing a writing sample ---------- */
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.samples {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.sample-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 2px solid var(--soft-line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sample-card:hover:not(:disabled) {
+  border-color: var(--blue);
+}
+
+.sample-card.on {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue);
+}
+
+.sample-card img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.sample-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tag {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+.tag.used {
+  background: var(--info-bg);
+}
+
 /* ---------- progress ---------- */
 .progress {
   display: flex;
@@ -706,6 +772,7 @@ footer {
 }
 
 @media (max-width: 800px) {
+  .samples,
   .duo,
   .auth-wrap {
     grid-template-columns: 1fr;

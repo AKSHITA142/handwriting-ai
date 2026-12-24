@@ -10,7 +10,8 @@ notebook template.
 
 Photo of handwriting -> clean lines -> Eruku -> blue ballpoint ink -> notebook pages. Code: `ml/handwriting/`,
 commands: `tools/my_handwriting.py` (how to use it is at the top of that file), test: `tools/test_pipeline.py`, `tools/test_ballpoint.py`.
-The website still uses the older pipeline (`ml/pipeline.py`) until this one is connected.
+The website uses it as well: the user picks one of up to four writing samples, or after 45 seconds the recommended one is
+used. The older pipeline (described below, `ml/pipeline.py`) is kept and can be switched back on (see `server/README.md`).
 
 ## How it works
 

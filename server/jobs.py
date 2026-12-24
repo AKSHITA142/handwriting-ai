@@ -1,7 +1,7 @@
 """Job records + daily usage, kept in any dict-like store.
 
 On Modal the store is a modal.Dict shared by the API and the GPU workers; in tests it is a plain dict.
-A job: {id, user, kind, status: queued|running|done|failed, progress 0..1, message, result, error,
+A job: {id, user, kind, status: queued|choosing|running|done|failed, progress 0..1, message, result, error,
         call_id, created, updated}
 """
 from __future__ import annotations
@@ -54,6 +54,29 @@ class JobStore:
     def fail(self, job_id: str, error: str) -> None:
         self.update(job_id, status="failed", error=error, message=error)
         self._clear_active(job_id)
+
+    def call_of(self, job: dict) -> str | None:
+        """The running call of a job; the writer's own once it was started by the wait for a choice."""
+        return self.s.get(f"call:{job['id']}") or job.get("call_id")
+
+    # ---- choosing a writing sample ----------------------------------------------------------
+    # Kept outside the job record: the API writes these while the waiting worker updates the job.
+    def samples_seen(self, job_id: str) -> None:
+        """The samples are on the user's screen: the time to choose starts now. Only the first call counts."""
+        if not self.s.get(f"seen:{job_id}"):
+            self.s[f"seen:{job_id}"] = time.time()
+
+    def choose(self, job_id: str, sample: str) -> None:
+        self.s[f"choice:{job_id}"] = sample
+
+    def chosen(self, job_id: str) -> str | None:
+        return self.s.get(f"choice:{job_id}")
+
+    def seconds_left(self, job: dict) -> float:
+        """Until the recommended sample is used. The user sees at most CHOOSE_SECONDS."""
+        seen = self.s.get(f"seen:{job['id']}")
+        end = seen + limits.CHOOSE_SECONDS if seen else job["created"] + limits.CHOOSE_SECONDS + limits.CHOOSE_GRACE
+        return end - time.time()
 
     # ---- one active GPU job per user --------------------------------------------------------
     def active(self, user: str) -> dict | None:
@@ -119,5 +142,8 @@ class JobStore:
 
     def public(self, job: dict) -> dict:
         """What the app is allowed to see."""
-        return {k: job.get(k) for k in ("id", "kind", "status", "progress", "message", "result", "error",
-                                         "created", "updated")}
+        out = {k: job.get(k) for k in ("id", "kind", "status", "progress", "message", "result", "error",
+                                       "created", "updated")}
+        if job["status"] == "choosing":
+            out["seconds_left"] = round(min(limits.CHOOSE_SECONDS, max(0.0, self.seconds_left(job))), 1)
+        return out
