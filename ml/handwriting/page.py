@@ -15,6 +15,7 @@ from ml.handwriting.trace import S, TracedWord, line_sheet, pick_words, trace_al
 from ml.layout import compose
 
 SIZE = 0.9377               # page size of the letters: 1 = one px at 150 dpi per px of Eruku's 64-px line
+LOWEST, FAR = 226, 28       # rows: the small letters never end lower; and never this much off the other lines
 BASE, ROOM = 190, 330       # every word sits on row BASE of a ROOM-high strip
 PAPER_END = 25              # white kept at the right edge of the page
 BLUE = (34, 62, 150)
@@ -27,18 +28,32 @@ class Placed:
     gap: int                # white after it
 
 
-def baseline(g: np.ndarray) -> int:
-    """Bottom of the small letters: where the ink per row drops most."""
+def baseline(g: np.ndarray, usual: int | None = None) -> int:
+    """Bottom of the small letters: where the ink per row drops most.
+    usual: that of the other lines. Under long bars of t the ink drops too: far from the usual one it is not the bottom."""
     q = np.convolve((g < 160).sum(1).astype(float), np.ones(9) / 9, "same")
-    return int((q[:-12] - q[12:])[90:190].argmax() + 96)
+    drop = q[:-12] - q[12:]
+    found = int(drop[90:LOWEST - 6].argmax() + 96)
+    if usual is None or abs(found - usual) <= FAR:
+        return found
+    top = max(90, usual - FAR - 6)
+    return int(drop[top:usual + FAR - 5].argmax() + top + 6)
 
 
-def line_words(words: list[TracedWord]) -> list[Placed]:
-    """One traced line -> its words, all on the same height, with the gaps Eruku left between them."""
+def _grey(words: list[TracedWord]) -> np.ndarray:
     ink = np.concatenate([w.ink for w in words], 1)
-    top = max(float(ink.max()), 1e-6)
-    grey = np.clip(255 * (1 - ink / top), 0, 255).astype(np.uint8)
-    base = baseline(grey)
+    return np.clip(255 * (1 - ink / max(float(ink.max()), 1e-6)), 0, 255).astype(np.uint8)
+
+
+def usual_baseline(lines: list[list[TracedWord]]) -> int | None:
+    """The height one person's lines have in common; None with too few lines to know."""
+    return int(np.median([baseline(_grey(words)) for words in lines])) if len(lines) > 2 else None
+
+
+def line_words(words: list[TracedWord], usual: int | None = None) -> list[Placed]:
+    """One traced line -> its words, all on the same height, with the gaps Eruku left between them."""
+    grey = _grey(words)
+    base = baseline(grey, usual)
     out, x, last = [], 0, None
     for w in words:
         a = grey[:, x:x + w.ink.shape[1]]

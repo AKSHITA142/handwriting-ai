@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 from ml.handwriting import choose, soft_pen  # noqa: E402
 from ml.handwriting.lines import SAMPLE_TEXT, WIDTH, drop_specks, pairs_to_try, sample_sheet, text_lines  # noqa: E402
-from ml.handwriting.page import Placed, fill_rows, flow_pages, make_pages  # noqa: E402
+from ml.handwriting.page import FAR, Placed, baseline, fill_rows, flow_pages, make_pages  # noqa: E402
 from ml.handwriting.read_page import match  # noqa: E402
 from ml.handwriting.photo import clean_photo, written_lines  # noqa: E402
 from ml.handwriting.writer import failed, halves, side_by_side  # noqa: E402
@@ -100,6 +100,25 @@ def test_photo():
     grey = page.convert("L").convert("RGB")
     check("a pen that is not blue: the photo goes on unchanged", clean_photo(grey) == (grey, False))
 
+    # a short word far from the next one is no dirt, and a black dot over a blue stroke belongs to it
+    page = Image.new("RGB", (1200, 420), (214, 212, 226))
+    d = ImageDraw.Draw(page)
+    for k, t in enumerate(says):
+        d.text((200, 25 + 100 * k), t, fill=(50, 60, 165), font=font)
+    without = written_lines(page)[0][1].width
+    d.text((70, 125), "in", fill=(50, 60, 165), font=font)
+    d.ellipse((900, 300, 905, 305), fill=(20, 20, 20))                     # a black speck with nothing under it
+    lines, _ = written_lines(page)
+    check("a short word at the start of a line stays", len(lines) == 3 and lines[1].width > without + 40, f"{without} {[x.width for x in lines]}")
+    before = np.array(clean_photo(page)[0].convert("L"))
+    d.line([(1000, 340), (1000, 365)], fill=(50, 60, 165), width=4)
+    d.ellipse((997, 322, 1003, 328), fill=(20, 20, 20))
+    after = np.array(clean_photo(page)[0].convert("L"))
+    k = 2300 / 1200
+    spot = lambda g, x, y: g[int(40 + y * k) - 8:int(40 + y * k) + 9, int(60 + x * k) - 8:int(60 + x * k) + 9].min()
+    check("the black dot of an i stays", spot(after, 1000, 325) < 120, str(spot(after, 1000, 325)))
+    check("a black speck does not", spot(before, 902, 302) > 200, str(spot(before, 902, 302)))
+
 
 def test_samples():
     lines = [Image.new("RGB", (w, 100)) for w in (1500, 1450, 1500, 1400, 1450, 1500, 1480, 300)]
@@ -128,6 +147,20 @@ def test_samples():
         except SystemExit:
             good = False
         check(f"--use {use}", good == ok)
+
+
+def test_baseline():
+    def line(bars):
+        g = np.full((256, 2000), 255, np.uint8)
+        for x in range(0, 1200, 30):                                       # small letters from row 140 to 190
+            g[140:190, x:x + 6] = 0
+        g[95:102, :bars] = 0                                               # the long bars of t
+        return g
+
+    check("the bottom of the small letters is found", abs(baseline(line(0)) - 190) < 8, str(baseline(line(0))))
+    check("bars of t alone mislead it", abs(baseline(line(1900)) - 190) > FAR, str(baseline(line(1900))))
+    check("the height of the other lines puts it right", abs(baseline(line(1900), 188) - 190) < 8, str(baseline(line(1900), 188)))
+    check("a line close to the others keeps its own height", baseline(line(0), 175) == baseline(line(0)))
 
 
 def test_flow():
@@ -254,6 +287,7 @@ if __name__ == "__main__":
     test_lines()
     test_photo()
     test_samples()
+    test_baseline()
     test_flow()
     test_soft_pen()
     test_choose()

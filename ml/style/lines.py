@@ -63,13 +63,14 @@ def _hough_ruling(binv: np.ndarray) -> np.ndarray:
     return mask
 
 
-def _trim_isolated_ends(ids, stats, w, gap_frac=0.04, area_frac=0.06, core_h=None):
+def _trim_isolated_ends(ids, stats, w, gap_frac=0.04, area_frac=0.06, core_h=None, keep_words=False):
     """Drop marks at the left/right ends of a line that are not text:
     - thin vertical ticks (margin-line dashes) standing apart from the first/last word,
     - groups of marks far from the text that are small or flat (page curl, ruling pieces).
 
     Components are grouped into horizontal clusters (x-ranges closer than gap_frac*w
     join the same cluster).
+    keep_words: a small group with a mark as tall and wide as a letter is a short word ("in"), not dirt.
     """
     ids = sorted(ids, key=lambda i: stats[i][0])
     if len(ids) < 3:
@@ -111,7 +112,8 @@ def _trim_isolated_ends(ids, stats, w, gap_frac=0.04, area_frac=0.06, core_h=Non
     total = sum(c[3] for c in clusters) or 1
 
     def junk(c):
-        small = c[3] < area_frac * total
+        small = c[3] < area_frac * total and not (keep_words and core_h and any(
+            stats[i][3] >= 0.6 * core_h and stats[i][2] >= 0.5 * stats[i][3] for i in c[2]))
         height, width = c[5] - c[4], c[1] - c[0]
         flat = core_h is not None and height < 0.6 * core_h and width > 2.5 * height
         return small or flat
@@ -171,7 +173,7 @@ def _pen_on_ruling(rgb: np.ndarray, binv: np.ndarray, ink: np.ndarray, ruling: n
 
 
 def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | None = None,
-                  keep_pen_on_ruling: bool = False):
+                  keep_pen_on_ruling: bool = False, keep_words: bool = False):
     """Notebook photo (page or strip) -> list of clean single-line images.
 
     1. resize to a working width, flatten lighting (divide by blurred background)
@@ -183,6 +185,7 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
 
     keep_pen_on_ruling: use colour to give back pen strokes erased with the ruled line under them
     (letters written ON the line otherwise lose their bottoms: "box" -> "hox").
+    keep_words: do not take a short word far from the next one for dirt. Only for a photo without dirt.
     """
     upright = ImageOps.exif_transpose(photo)
     gray = np.array(upright.convert("L"))
@@ -248,7 +251,9 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
         ink_level = np.median(mean_val[big]) if big.any() else np.median(mean_val[keep])
         keep &= mean_val <= ink_level + 0.45 * (255 - ink_level)
     # drop margin dashes / page-curl marks across the whole image before cutting lines
-    survivors = _trim_isolated_ends(list(np.where(keep)[0]), stats, w)
+    survivors = list(np.where(keep)[0])
+    if not keep_words:                                # a word that sticks out of all the lines looks the same
+        survivors = _trim_isolated_ends(survivors, stats, w)
     keep[:] = False
     keep[survivors] = True
     ink = np.where(keep[labels], 255, 0).astype(np.uint8)
@@ -313,7 +318,7 @@ def extract_lines(photo: Image.Image, min_line_height: int = 20, debug: dict | N
     lines, boxes = [], []
     for k, (y0, y1) in enumerate(merged):
         ids = [i for i in np.unique(labels[masks[k]]) if i and keep[i]]
-        ids = _trim_isolated_ends(ids, stats, w, core_h=cores[k][1] - cores[k][0])
+        ids = _trim_isolated_ends(ids, stats, w, core_h=cores[k][1] - cores[k][0], keep_words=keep_words)
         tall = [i for i in ids if stats[i][3] >= 0.3 * (y1 - y0)]
         if len(tall) < 3:                                             # not real text
             continue

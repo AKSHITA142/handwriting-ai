@@ -189,6 +189,10 @@ def page(me: str, text_file: str, pick: str = "", seed: int = 0, out: str = "", 
     (folder / "me.json").write_text(json.dumps({**info, "pick": chosen}, indent=2))
 
     texts = [t for p in paragraphs for t in p]
+    used = info["samples"][pick]
+    print(f"Reference: sample {pick} ({'chosen by you' if chosen else 'recommended'}), lines "
+          f"{'+'.join(str(i + 1) for i in used)} of the photo:", *[f"{i + 1}. {says[i]}" for i in used], sep="\n   ")
+    print(f"To use another one: --pick {' or '.join(n for n in info['samples'] if n != pick)}")
     print(f"Eruku writes {len(texts)} lines like sample {pick} ...")
     images = write_remote.remote([case(lines, says, info["samples"][pick])], texts, seed)[0]
     target = Path(out).expanduser() if out else folder / "pages"

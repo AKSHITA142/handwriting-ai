@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from ml.handwriting.lines import stack
-from ml.handwriting.page import PAPER_END, ROOM, SIZE, Placed, _put, fill_rows, line_words
+from ml.handwriting.page import PAPER_END, ROOM, SIZE, Placed, _put, fill_rows, line_words, usual_baseline
 from ml.handwriting.trace import H, PAD, S, TracedWord, line_sheet, thin, word_cuts
 from ml.layout import compose
 
@@ -178,8 +178,8 @@ def _likely_cuts(line: np.ndarray, text: str) -> list[int]:
     return [*cuts, line.shape[1]]
 
 
-def _words(rgb: np.ndarray, image: Image.Image, text: str, guess: bool = False) -> list[Placed]:
-    """One blue line -> its words. Marks Eruku left at the ends of the line are not taken along.
+def _cut(rgb: np.ndarray, image: Image.Image, text: str, guess: bool = False) -> list[TracedWord]:
+    """One blue line -> the ink of its words. Marks Eruku left at the ends of the line are not taken along.
     guess: a line whose words touch each other is cut where the spaces should be, not refused."""
     raw = np.full((H, image.width + 2 * PAD), 255, np.uint8)
     a = np.array(image.convert("L"))[:H]
@@ -197,8 +197,12 @@ def _words(rgb: np.ndarray, image: Image.Image, text: str, guess: bool = False) 
     big = np.clip(cv2.resize(ink, None, fx=S, fy=S, interpolation=cv2.INTER_CUBIC), 0, 1)
     if not (big > .3).any():
         raise ValueError(f"nothing written in: {text}")
-    out = line_words([TracedWord(w, big[:, a * S:b * S], 0, 0, 0) for w, a, b in zip(text.split(), cuts, cuts[1:])])
-    top = float(big.max())
+    return [TracedWord(w, big[:, a * S:b * S], 0, 0, 0) for w, a, b in zip(text.split(), cuts, cuts[1:])]
+
+
+def _words(cut: list[TracedWord], usual: int | None) -> list[Placed]:
+    """The words of one line, ready for the page. usual: the height of the other lines."""
+    out, top = line_words(cut, usual), max(float(w.ink.max()) for w in cut if w.ink.size)
     for w in out:                                                # page.py lays down (232 - grey) / 172 of ink
         w.strip = np.rint(232 - 172 * LIGHT * top * (1 - w.strip / 255.0)).astype(np.uint8)
     return out
@@ -256,9 +260,10 @@ def blue_words(images: list[Image.Image], texts: list[str], guess: bool = False)
     images = thinner(images)
     blue, lines, y = blue_sheet(images), [], 0
     for im, t in zip(images, texts):
-        lines.append(_words(blue[y:y + im.height], im, t, guess))
+        lines.append(_cut(blue[y:y + im.height], im, t, guess))
         y += im.height + GAP
-    return lines, blue
+    usual = usual_baseline(lines)
+    return [_words(line, usual) for line in lines], blue
 
 
 def make_pages(images: list[Image.Image], paragraphs: list[list[str]]) -> tuple[list[Image.Image], list[str], np.ndarray]:

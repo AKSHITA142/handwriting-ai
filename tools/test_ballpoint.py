@@ -21,6 +21,10 @@ from tools.ballpoint import finish  # noqa: E402
 from tools.test_pipeline import FAILED, TEXT, check, drawn  # noqa: E402
 
 
+def words_of(im, text):
+    return bp._words(bp._cut(bp.blue_sheet([im]), im, text), None)
+
+
 def refused(name, f, *a):
     try:
         f(*a)
@@ -46,7 +50,7 @@ def main():
     check("the writing has the chosen ink", (abs(a - np.array(bp.INK)).max(2) <= 6).sum() > 3000)
     # apart from the ink the page is the one the tracing pipeline would lay out
     from ml.handwriting import page
-    words = [[w for t in p for w in bp._words(bp.blue_sheet([drawn(t).convert("L")]), drawn(t).convert("L"), t)] for p in paras]
+    words = [[w for t in p for w in words_of(drawn(t).convert("L"), t)] for p in paras]
     mine, theirs = bp.flow_pages(words), page.flow_pages(words)
     dark = [np.array(p[0][0].convert("RGB"))[:, :, 0] < 120 for p in (mine, theirs)]
     check("same layout as page.py", mine[1] == theirs[1] and (dark[0] != dark[1]).mean() < .002, str((dark[0] != dark[1]).mean()))
@@ -67,16 +71,16 @@ def main():
     d = ImageDraw.Draw(im)
     d.line([(20, 45), (30, 20), (40, 45), (60, 20), (80, 45)], fill=90, width=2)
     d.rectangle([92, 43, 94, 45], fill=90)
-    one = bp._words(bp.blue_sheet([im]), im, "word.")[-1]
+    one = words_of(im, "word.")[-1]
     d.rectangle([97, 43, 99, 45], fill=90)
-    two = bp._words(bp.blue_sheet([im]), im, "word.")[-1]
+    two = words_of(im, "word.")[-1]
     check("one full stop stays", dots(one) == dots(two) == 1, f"{dots(one)} {dots(two)}")
     check("and it stays whole", -4 <= two.strip.shape[1] - one.strip.shape[1] <= 8 and two.strip[:, -14:].min() < 110,
           f"{one.strip.shape[1]} {two.strip.shape[1]} {two.strip[:, -14:].min()}")
 
     d.rectangle([92, 43, 95, 46], fill=255)
     d.point([(92, 44), (92, 45)], fill=130)                      # the first one tiny, the second one good
-    faint = bp._words(bp.blue_sheet([im]), im, "word.")[-1]
+    faint = words_of(im, "word.")[-1]
     check("the darker of two full stops stays", dots(faint) == 1 and faint.strip[:, -14:].min() < 110)
 
     # a thick pen becomes a ballpoint; nothing falls apart, the stop stays, thin writing is not touched

@@ -34,6 +34,20 @@ def _tilt(ink: np.ndarray) -> float:
     return max(np.arange(-5, 5.01, .2), key=sharp)
 
 
+def _dots(soft: np.ndarray, pen: np.ndarray) -> np.ndarray:
+    """The dots of i and j that look black, not blue: small, round, as dark as ink, and a stroke of the pen under them."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(((soft < 222) & (pen == 0)).astype(np.uint8), connectivity=8)
+    dots = np.zeros(n, bool)
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        if not (6 <= w <= 26 and 6 <= h <= 26 and max(w, h) <= 1.8 * min(w, h) and area >= .5 * w * h):
+            continue
+        if soft[y:y + h, x:x + w].min() > 90 or pen[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3].any():
+            continue
+        dots[i] = pen[y + h + 3:y + h + 60, max(0, x - 12):x + w + 6].any()
+    return dots[lab]
+
+
 def clean_photo(photo: Image.Image) -> tuple[Image.Image, bool]:
     """(photo with only the pen strokes left and level, True), or (the photo itself, False) if the pen is not blue."""
     k = WIDTH / photo.width
@@ -67,7 +81,8 @@ def clean_photo(photo: Image.Image) -> tuple[Image.Image, bool]:
     cut_off |= solid & ((x < .04 * w) | (x + cw > .96 * w))
     bad = (area < 25) | cut_off | ((cw > 60) & (ch < 12))
     bad[0] = True
-    pen = cv2.dilate((~bad)[lab].astype(np.uint8), np.ones((3, 3), np.uint8))
+    pen = (~bad)[lab].astype(np.uint8)
+    pen = cv2.dilate((pen | _dots(soft, pen)).astype(np.uint8), np.ones((3, 3), np.uint8))
     out = np.where(pen > 0, even, 250).astype(np.uint8)
     turn = cv2.getRotationMatrix2D((w / 2, h / 2), _tilt(pen), 1)
     out = cv2.warpAffine(out, turn, (w, h), flags=cv2.INTER_CUBIC, borderValue=250)
@@ -81,4 +96,4 @@ def written_lines(photo: Image.Image) -> tuple[list[Image.Image], bool]:
     from ml.style.reference_check import check_reference
 
     clean, blue = clean_photo(photo)
-    return [check_reference(c)[0].convert("RGB") for c in extract_lines(clean, keep_pen_on_ruling=True)], blue
+    return [check_reference(c)[0].convert("RGB") for c in extract_lines(clean, keep_pen_on_ruling=True, keep_words=blue)], blue
