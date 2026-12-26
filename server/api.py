@@ -13,7 +13,7 @@
     POST /jobs/{id}/choose    {sample}            -> write with this sample, now
     POST /warmup                                  -> start a GPU early (no job)
     GET  /me/pages                                -> the user's own blank notebook pages
-    POST /me/pages       (1 photo of a blank page)-> analysed now (CPU): ruled lines + margin found
+    POST /me/pages       (1 photo of a blank page)-> cropped, straightened, lines + margin found (CPU, now)
     GET  /me/pages/{id}/thumb.jpg                 -> small preview
     DELETE /me/pages/{id}
 """
@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Protocol
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -248,7 +249,8 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
 
     @app.post("/me/pages")
     async def add_page(file: UploadFile = File(...), uid: str = Depends(current_user)):
-        from ml.layout.custom_page import PageError, analyse_page_or_explain, save_custom_page
+        from ml.own_page.saved import save_page
+        from ml.own_page.scan import PageProblem, scan
         if Path(file.filename or "").suffix.lower() not in IMAGE_EXT:
             raise HTTPException(400, "Upload a photo of a blank notebook page (JPG, PNG or HEIC).")
         data = await read_upload(file)
@@ -260,8 +262,8 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
         tmp.parent.mkdir(parents=True, exist_ok=True)
         img_path = save_image(data, file.filename or "page.jpg", tmp)
         try:
-            tpl, info = analyse_page_or_explain(open_image(img_path))
-        except PageError as e:
+            scanned = await run_in_threadpool(lambda: scan(open_image(img_path)))     # seconds: others must not wait
+        except PageProblem as e:
             raise HTTPException(400, str(e))
         except Exception:
             raise HTTPException(400, "We could not read this photo. Try another one.")
@@ -269,14 +271,15 @@ def create_app(backend: Backend, store: JobStore) -> FastAPI:
             img_path.unlink(missing_ok=True)
         backend.before_read()
         page_id = uuid.uuid4().hex[:12]
-        save_custom_page(pages_dir(uid) / page_id, tpl, info)
+        info = save_page(pages_dir(uid) / page_id, scanned)
         import shutil
         for old in list_pages(uid)[limits.MAX_CUSTOM_PAGES:]:
             shutil.rmtree(pages_dir(uid) / old["id"], ignore_errors=True)
         backend.after_write()
         page = next(p for p in list_pages(uid) if p["id"] == page_id)
-        page["note"] = (f"Found {info['lines']} ruled lines. Your writing will sit on them." if info["ruled"] else
-                        "No ruled lines found, so we'll write on it like plain paper.")
+        page["note"] = (f"Your page is cropped and straightened. We found {info['lines']} lines"
+                        f"{' and the margin' if info['margin'] else ''}; your writing will sit on them." if info["ruled"] else
+                        "Your page is cropped and straightened. No printed lines found, so we'll write on it like plain paper.")
         return page
 
     @app.get("/me/pages/{page_id}/thumb.jpg")

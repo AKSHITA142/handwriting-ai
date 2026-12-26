@@ -114,7 +114,7 @@ export default function PagePicker({
         ))}
         <label className={`tile ${busy || disabled ? "dim" : ""}`}>
           <span className="paper add">{busy ? "…" : "+"}</span>
-          {busy ? "Reading page…" : "Upload my own page"}
+          {busy ? "Straightening page…" : "Upload my own page"}
           <input
             type="file"
             accept="image/*,.heic,.heif"
@@ -128,8 +128,8 @@ export default function PagePicker({
         </label>
       </div>
       <p className="muted small">
-        Own page: take a photo of an <b>empty</b> notebook page from straight above, in good light, with the whole page
-        in the picture. We find its lines and write on them.
+        Own page: take a photo of an <b>empty</b> notebook page, with the whole page in the picture. It does not have to
+        be straight: we crop it, straighten it, remove shadows, and write on its lines.
       </p>
       {note && <p className="info small">{note}</p>}
       {error && <p className="error small">{error}</p>}

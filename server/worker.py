@@ -156,8 +156,16 @@ def choose_job(store: JobStore, job_id: str, start_writing: Callable[[str | None
         store.fail(job_id, "Could not start the job. Please try again.")
 
 
+def scanned_page(data: Path, uid: str, template: str):
+    """The user's own notebook page, straight and clean; None for our papers and for pages saved before the scan."""
+    if not template.startswith("custom:"):
+        return None
+    from ml.own_page.saved import load_page
+    return load_page(user_dir(data, uid) / "pages" / template[7:])
+
+
 def page_of(data: Path, uid: str, template: str):
-    """A template's name, or the user's own notebook page."""
+    """A template's name, or the user's own notebook page as a template."""
     if not template.startswith("custom:"):
         return template
     from ml.layout.custom_page import load_custom_page
@@ -171,6 +179,7 @@ def write_job(store: JobStore, job_id: str, uid: str, text: str, template: str, 
     from ml.handwriting.learn import load_hand, reference
     from ml.handwriting.writer import write
     from ml.layout.compose import save_pdf
+    from ml.own_page.place import write_on
 
     def body():
         t0, pdir = time.time(), current_profile_dir(data, uid)
@@ -184,6 +193,7 @@ def write_job(store: JobStore, job_id: str, uid: str, text: str, template: str, 
         texts = eruku_lines(parts)
         if not texts:
             raise ValueError("There is no text to write.")
+        own = scanned_page(data, uid, template)                  # a missing page shows before Eruku writes
 
         def progress(done, total):
             store.progress(job_id, 0.02 + 0.88 * done / total, f"Writing line {done} of {total}")
@@ -191,7 +201,10 @@ def write_job(store: JobStore, job_id: str, uid: str, text: str, template: str, 
         store.progress(job_id, 0.02, f"Writing {len(texts)} lines")
         images = write(fe, *reference(pdir, name), texts, progress=progress, log=lambda m: print(f"[{job_id}] {m}"))
         store.progress(job_id, 0.92, "Putting the writing on the pages")
-        pages, _ = make_document(images, parts, page_of(data, uid, template))
+        if own:
+            pages, _ = write_on(own, images, parts)
+        else:
+            pages, _ = make_document(images, parts, page_of(data, uid, template))
         out = user_dir(data, uid) / "outputs" / f"{job_id}.pdf"
         out.parent.mkdir(parents=True, exist_ok=True)
         save_pdf(pages, out)

@@ -23,10 +23,14 @@ from ml.handwriting.ballpoint import INK  # noqa: E402
 from ml.handwriting.document import eruku_lines, make_document, parts_of  # noqa: E402
 from ml.handwriting.lines import text_lines  # noqa: E402
 from ml.layout.compose import TEMPLATES, Template, _blank_page  # noqa: E402
+from ml.own_page import place  # noqa: E402
+from ml.own_page.saved import load_page  # noqa: E402
+from ml.own_page.scan import H as H_PAGE, W  # noqa: E402
 from server import limits, worker  # noqa: E402
 from server.api import create_app  # noqa: E402
 from server.jobs import JobStore  # noqa: E402
 from tools.fakes import FakeBackend, notebook_photo  # noqa: E402
+from tools.test_own_page import LINES, sheet, shot  # noqa: E402
 from tools.test_pipeline import FAILED, TEXT, check, drawn  # noqa: E402
 
 NOTES = ("# Photosynthesis\nPlants make their own food using sunlight and water every single day.\n- water\n"
@@ -183,6 +187,26 @@ def test_api(tmp: Path):
     _blank_page(TEMPLATES["ruled"]).save(buf, "JPEG", quality=95)
     page = c.post("/me/pages", headers=H, files={"file": ("mine.jpg", buf.getvalue(), "image/jpeg")}).json()
     check("own page", wait(generate(template=page["template"]))["status"] == "done", str(page))
+    r = c.post("/me/pages", headers=H, files={"file": photo(shot(sheet(), [[330, 110], [1200, 260], [980, 1600], [80, 1430]]))[1]})
+    page = r.json()
+    check("a crooked photo of a page: straightened, all lines", r.status_code == 200 and page["lines"] == len(LINES)
+          and "margin" in page["note"], r.text)
+    folder = tmp / "users/dev-alice/pages" / page["id"]
+    scanned = load_page(folder)
+    check("the page is kept as it was found", scanned.image.size == (W, H_PAGE) and scanned.margin and len(scanned.rows) == len(LINES))
+    used = []
+    real, place.write_on = place.write_on, lambda *a: used.append(a[0]) or real(*a)
+    j = wait(generate(template=page["template"]))
+    check("written on the straight page, by its own rules", j["status"] == "done" and len(used) == 1
+          and used[0].rows == scanned.rows, str(j))
+    meta = json.loads((folder / "page.json").read_text())
+    del meta["scan"]
+    (folder / "page.json").write_text(json.dumps(meta))             # like a page saved before there was a scan
+    check("a page saved earlier still works", wait(generate(template=page["template"]))["status"] == "done" and len(used) == 1)
+    place.write_on = real
+    r = c.post("/me/pages", headers=H, files={"file": photo(Image.new("RGB", (1600, 700), (240, 240, 240)))[1]})
+    check("not a page: a clear message", r.status_code == 400 and "whole page" in r.json()["detail"], r.text)
+    check("no photo stays in the uploads", not list((tmp / "users/dev-alice/uploads").glob("page_*")))
     job, seen = generate("\n\n".join([TEXT] * 20)), set()
     while (j := status(job))["status"] not in ("done", "failed"):
         seen.add(j["progress"])

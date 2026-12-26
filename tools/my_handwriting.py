@@ -15,6 +15,8 @@
 
    Writes page_1.png ..., pages.pdf, eruku.png (what Eruku wrote) and ballpoint.png (the same in blue ink) to
    debug_out/me/pages. The blue ink is ml/handwriting/ballpoint.py.
+   On your own notebook: --paper blank_page.jpg, any photo of an empty page. It is cropped and straightened
+   (page.png); the heading goes in the middle, numbers and bullets left of the margin line (ml/own_page).
    The earlier pens, kept as a backup: --pen old (tracing) and --pen new (gentler tracing)
    Pages from an eruku.png that is already there, without the GPU: tools/ballpoint.py
    If a word came out badly: run it again with another --seed.
@@ -163,16 +165,23 @@ def samples(photo: str, me: str, use: str = "", seed: int = 0, reader: str = "qw
 
 
 @app.local_entrypoint()
-def page(me: str, text_file: str, pick: str = "", seed: int = 0, out: str = "", pen: str = "ballpoint"):
+def page(me: str, text_file: str, pick: str = "", seed: int = 0, out: str = "", pen: str = "ballpoint",
+         paper: str = ""):
     from PIL import Image
 
     from ml.layout.compose import save_pdf
     from ml.handwriting.lines import case, stack, text_lines
     from ml.handwriting import ballpoint
+    from ml.handwriting.document import eruku_lines, parts_of
     from ml.handwriting.page import make_pages
+    from ml.handwriting.photo import load
+    from ml.own_page.place import write_on
+    from ml.own_page.scan import PageProblem, scan
 
     if pen not in ("ballpoint", "old", "new"):
         stop(f"--pen {pen}: choose ballpoint, old or new")
+    if paper and pen != "ballpoint":
+        stop("--paper works with the ballpoint pen only")
     folder = Path(me).expanduser()
     if not (folder / "me.json").exists():
         stop(f"no samples in {folder} yet: run ::samples first")
@@ -181,26 +190,37 @@ def page(me: str, text_file: str, pick: str = "", seed: int = 0, out: str = "", 
     pick = chosen or info.get("recommended")
     if pick not in info["samples"]:
         stop(f"choose a sample with --pick ({', '.join(info['samples'])})")
-    paragraphs = text_lines(Path(text_file).expanduser().read_text())
-    if not paragraphs:
+    text = Path(text_file).expanduser().read_text()
+    paragraphs, parts = text_lines(text), parts_of(text)
+    if not paragraphs or not parts:
         stop(f"{text_file} is empty")
     says = [ln.strip() for ln in (folder / "lines.txt").read_text().split("\n") if ln.strip()]
     lines = [Image.open(folder / "lines" / f"line_{i}.png").convert("RGB") for i in range(1, len(says) + 1)]
     (folder / "me.json").write_text(json.dumps({**info, "pick": chosen}, indent=2))
 
-    texts = [t for p in paragraphs for t in p]
+    target = Path(out).expanduser() if out else folder / "pages"
+    target.mkdir(parents=True, exist_ok=True)
+    texts = eruku_lines(parts) if paper else [t for p in paragraphs for t in p]
+    if paper:                                        # before the GPU starts
+        try:
+            own = scan(load(Path(paper).expanduser()))
+        except (PageProblem, FileNotFoundError) as e:
+            stop(f"--paper {paper}: {e}")
+        own.image.save(target / "page.png")
+        print(f"Your page: {own.lines} lines, {'with' if own.margin else 'no'} margin line -> {target / 'page.png'}")
     used = info["samples"][pick]
     print(f"Reference: sample {pick} ({'chosen by you' if chosen else 'recommended'}), lines "
           f"{'+'.join(str(i + 1) for i in used)} of the photo:", *[f"{i + 1}. {says[i]}" for i in used], sep="\n   ")
     print(f"To use another one: --pick {' or '.join(n for n in info['samples'] if n != pick)}")
     print(f"Eruku writes {len(texts)} lines like sample {pick} ...")
     images = write_remote.remote([case(lines, says, info["samples"][pick])], texts, seed)[0]
-    target = Path(out).expanduser() if out else folder / "pages"
-    target.mkdir(parents=True, exist_ok=True)
     (target / "eruku.png").write_bytes(stack(images))
     print("Blue pen and pages ...")
     try:
-        if pen == "ballpoint":
+        if paper:
+            pages, rows = write_on(own, images, parts)
+            (target / "ballpoint.png").unlink(missing_ok=True)       # of an earlier run on our paper
+        elif pen == "ballpoint":
             pages, rows, blue = ballpoint.make_pages(images, paragraphs)
             (target / "ballpoint.png").write_bytes(ballpoint.png(blue))
         else:

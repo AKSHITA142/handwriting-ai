@@ -65,8 +65,9 @@ reader_image = (
 
 api_image = (
     modal.Image.debian_slim(python_version="3.12")
+    .apt_install("libgl1", "libglib2.0-0")
     .pip_install("fastapi[standard]", "httpx", "python-multipart", "pillow", "pillow-heif", "numpy",
-                 "pdfplumber", "pypdfium2", "pypdf")
+                 "pdfplumber", "pypdfium2", "pypdf", "opencv-python-headless")    # OpenCV: the user's own page
     .env({"HANDWRITING_PIPELINE": PIPELINE, "HANDWRITING_READER": READER})
     .add_local_python_source("ml", "server")
 )
