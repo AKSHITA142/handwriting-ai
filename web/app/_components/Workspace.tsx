@@ -360,9 +360,9 @@ export default function Workspace({ token }: { token: string }) {
         {showUploader && (
           <>
             <p className="muted">
-              Upload {minPages}–{maxPages} photos of notebook pages <b>you wrote by hand</b>: good light, from straight
-              above, the whole page in the picture.{" "}
-              {minPages === 1 ? "Blue pen and long, full lines work best." : "Pages with numbers and many different letters work best."}
+              {minPages === 1
+                ? "Upload a clear photo of one handwritten paragraph (5–6 full lines). Write neatly in blue pen, and take the photo from straight above in good light."
+                : `Upload ${minPages}–${maxPages} photos of notebook pages you wrote by hand: good light, from straight above, the whole page in the picture. Pages with numbers and many different letters work best.`}
             </p>
             <div className="row">
               <label className={`button ${busy ? "disabled" : ""}`}>

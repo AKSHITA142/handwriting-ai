@@ -1,7 +1,7 @@
 import AuthForm from "./AuthForm";
 
 const STEPS = [
-  { icon: "✍️", title: "Show us your handwriting", text: "Upload 1–5 photos of pages you wrote. We copy your writing in a few ways and you pick the best one." },
+  { icon: "✍️", title: "Show us your handwriting", text: "Upload photo of page you wrote. We copy your writing in a few ways and you pick the best one." },
   { icon: "📄", title: "Add what to write", text: "Paste text, or upload a PDF, a photo of a book page or a screenshot. Check the text before writing." },
   { icon: "📓", title: "Pick the paper", text: "Ruled, wide-ruled or plain, or upload a photo of your own blank notebook page." },
   { icon: "⬇️", title: "Download your PDF", text: "Watch the progress live. Your notes come back as a PDF in your handwriting." },

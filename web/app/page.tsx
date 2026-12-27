@@ -51,7 +51,6 @@ export default function Home() {
           <Landing />
         )}
       </main>
-      <footer className="muted small">My Handwriting · a final-year project</footer>
     </>
   );
 }
