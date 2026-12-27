@@ -60,7 +60,7 @@ def clean_photo(photo: Image.Image) -> tuple[Image.Image, bool]:
     even = np.clip(grey / np.maximum(_over_paper(grey, 75), 1) * 250, 0, 250)                # shadows removed
     soft = cv2.GaussianBlur(even, (0, 0), .8)
     dark = soft < 190
-    if dark.sum() < 500 or (blue[dark] > 15).mean() < .5:
+    if dark.sum() < 500 or (blue[dark] > 15).mean() < .4:        # printed lines are dark too, so not .5
         return photo, False
 
     seed = min(24.0, .45 * float(np.median(blue[dark])))         # small dots are paler than long strokes

@@ -97,6 +97,15 @@ def test_photo():
     g = np.array(clean_photo(page)[0].convert("L"))
     check("the ruled lines are gone", ((g < 225).sum(1) > .5 * g.shape[1]).sum() == 0)
     check("the ink is still there", (g < 180).sum() > 10000, str((g < 180).sum()))
+    dark = page.copy()
+    d = ImageDraw.Draw(dark)
+    for y in range(20, 420, 100):
+        d.line([(0, y + 68), (1200, y + 68)], fill=(95, 90, 95), width=5)
+    for x in (20, 30):
+        d.line([(x, 0), (x, 420)], fill=(110, 70, 90), width=4)
+    lines, blue = written_lines(dark)
+    check("blue pen on dark printed lines: cleaned too, no margin line in it", blue and len(lines) == 3
+          and all(np.array(im.convert("L"))[:, :6].min(1).mean() > 150 for im in lines), f"{blue} {len(lines)}")
     grey = page.convert("L").convert("RGB")
     check("a pen that is not blue: the photo goes on unchanged", clean_photo(grey) == (grey, False))
 
