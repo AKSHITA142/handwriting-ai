@@ -7,7 +7,7 @@ const STEPS = [
   { icon: "⬇️", title: "Download your PDF", text: "Watch the progress live. Your notes come back as a PDF in your handwriting." },
 ];
 
-export default function Landing() {
+export default function Landing({ onStart }: { onStart: () => void }) {
   return (
     <div className="wrap" id="top">
       <section className="hero">
@@ -48,9 +48,9 @@ export default function Landing() {
           Paste text or upload a PDF, photo or screenshot. Pick a notebook page. Get back a PDF that looks like you
           wrote it.
         </p>
-        <a className="button primary big" href="#start">
+        <button className="primary big" onClick={onStart}>
           ✍️ Get started free
-        </a>
+        </button>
         <p className="fine">Free to use. English for now; tables, maths and diagrams are coming in later versions.</p>
       </section>
 

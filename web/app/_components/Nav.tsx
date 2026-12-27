@@ -1,4 +1,6 @@
-export default function Nav({ email, onSignOut }: { email?: string; onSignOut?: () => void }) {
+type Props = { email?: string; onSignOut?: () => void; onStart?: () => void };
+
+export default function Nav({ email, onSignOut, onStart }: Props) {
   return (
     <nav className="nav">
       <div className="nav-inner">
@@ -11,7 +13,9 @@ export default function Nav({ email, onSignOut }: { email?: string; onSignOut?: 
         {!email && (
           <div className="nav-links">
             <a href="#how">How it works</a>
-            <a href="#start">Get started</a>
+            <button type="button" className="plain" onClick={onStart}>
+              Get started
+            </button>
           </div>
         )}
         <div className="nav-right">

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { DEV_TOKEN } from "@/lib/config";
 import { supabase } from "@/lib/supabase";
+import AuthDialog from "./_components/AuthDialog";
 import Landing from "./_components/Landing";
 import Nav from "./_components/Nav";
 import Workspace from "./_components/Workspace";
@@ -12,6 +13,7 @@ export default function Home() {
   const [ready, setReady] = useState(!supabase || !!DEV_TOKEN);
   const [token, setToken] = useState<string | null>(DEV_TOKEN || null);
   const [email, setEmail] = useState(DEV_TOKEN ? "local test user" : "");
+  const [joining, setJoining] = useState(false); // the sign-up pop-up is open
 
   useEffect(() => {
     if (DEV_TOKEN || !supabase) return;
@@ -24,6 +26,7 @@ export default function Home() {
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       setToken(session?.access_token ?? null);
       setEmail(session?.user.email ?? "");
+      if (session) setJoining(false);
     });
     return () => data.subscription.unsubscribe();
   }, []);
@@ -42,15 +45,16 @@ export default function Home() {
   }
   return (
     <>
-      <Nav email={token ? email : undefined} onSignOut={signOut} />
+      <Nav email={token ? email : undefined} onSignOut={signOut} onStart={() => setJoining(true)} />
       <main>
         {token ? (
           // a new user remounts everything (no state leaks between accounts)
           <Workspace key={email} token={token} />
         ) : (
-          <Landing />
+          <Landing onStart={() => setJoining(true)} />
         )}
       </main>
+      {!token && joining && <AuthDialog onClose={() => setJoining(false)} />}
     </>
   );
 }
