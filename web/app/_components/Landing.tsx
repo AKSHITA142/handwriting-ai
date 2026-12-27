@@ -1,4 +1,5 @@
 import AuthForm from "./AuthForm";
+import Demo from "./Demo";
 
 const STEPS = [
   { icon: "✍️", title: "Show us your handwriting", text: "Upload photo of page you wrote. We copy your writing in a few ways and you pick the best one." },
@@ -53,6 +54,8 @@ export default function Landing({ onStart }: { onStart: () => void }) {
         </button>
         <p className="fine">Free to use. English for now; tables, maths and diagrams are coming in later versions.</p>
       </section>
+
+      <Demo />
 
       <h2 className="section-title" id="how">
         How it works
